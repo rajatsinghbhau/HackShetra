@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     )
 
     krishikavach_env: str = "development"
+    production_strict_mode: bool = False
     krishikavach_db_path: str = str(BASE_DIR / "data" / "krishikavach.db")
     krishikavach_admin_token: str = "demo-admin-token"
     krishikavach_cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"

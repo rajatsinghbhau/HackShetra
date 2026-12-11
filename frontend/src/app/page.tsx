@@ -6,6 +6,7 @@ import { ShellLayout } from "@/components/ShellLayout";
 import { VoiceDrawer } from "@/components/VoiceDrawer";
 import { HomeScreen } from "@/components/screens/HomeScreen";
 import { CropCheckScreen } from "@/components/screens/CropCheckScreen";
+import { SoilCheckScreen } from "@/components/screens/SoilCheckScreen";
 import { ScanScreen } from "@/components/screens/ScanScreen";
 import { ConfirmProductScreen } from "@/components/screens/ConfirmProductScreen";
 import { VerifyUseScreen } from "@/components/screens/VerifyUseScreen";
@@ -24,6 +25,8 @@ function ScreenRouter() {
       return <HomeScreen />;
     case "crop-check":
       return <CropCheckScreen />;
+    case "soil-check":
+      return <SoilCheckScreen />;
     case "scan":
       return <ScanScreen />;
     case "confirm":

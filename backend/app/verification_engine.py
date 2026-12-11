@@ -105,7 +105,10 @@ def find_product_candidates(conn: sqlite3.Connection, query_name: str) -> list[s
     q = _norm(query_name)
     if not q:
         return []
-    rows = conn.execute("SELECT * FROM products").fetchall()
+    strict = get_settings().production_strict_mode
+    rows = conn.execute(
+        "SELECT * FROM products WHERE is_demo = 0" if strict else "SELECT * FROM products"
+    ).fetchall()
     exact: list[sqlite3.Row] = []
     partial: list[sqlite3.Row] = []
     for row in rows:
@@ -160,16 +163,21 @@ def verify_pesticide_use(
     # 3. Locate product in verified database.
     product_row: sqlite3.Row | None = None
     if req.product_id:
-        product_row = conn.execute(
+        candidate_row = conn.execute(
             "SELECT * FROM products WHERE id = ?", (req.product_id,)
         ).fetchone()
+        if candidate_row is not None and (not settings.production_strict_mode or not bool(candidate_row["is_demo"])):
+            product_row = candidate_row
 
     if product_row is None:
         candidates = find_product_candidates(conn, req.product_name)
         if len(candidates) > 1:
             # Ambiguous product name without exact formulation match check
             exact_form = [c for c in candidates if _norm(c["formulation"]) == _norm(req.formulation)]
-            if len(exact_form) == 1:
+            non_demo_exact = [c for c in exact_form if not bool(c["is_demo"])]
+            if len(non_demo_exact) == 1:
+                product_row = non_demo_exact[0]
+            elif len(exact_form) == 1:
                 product_row = exact_form[0]
             else:
                 return VerificationResult(

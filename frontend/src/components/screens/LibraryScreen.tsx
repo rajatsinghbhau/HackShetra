@@ -1,9 +1,9 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { BookOpen, CheckCircle2, FileUp, Loader2, Lock, PlusCircle, Search, ShieldCheck, Sparkles } from "lucide-react";
+import { BookOpen, CheckCircle2, Database, Download, ExternalLink, FileUp, Loader2, Lock, PlusCircle, RefreshCw, Search, ShieldCheck, Sparkles } from "lucide-react";
 import { useApp } from "@/context/AppContext";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, API_BASE } from "@/lib/api";
 
 interface LibraryProduct {
   id: string;
@@ -20,6 +20,7 @@ interface LibraryProduct {
     id: string;
     publisher: string;
     document_title: string;
+    document_url?: string;
     checked_at: string;
   };
   approved_uses: Array<{
@@ -47,7 +48,23 @@ export function LibraryScreen() {
   } = useApp();
 
   const [search, setSearch] = useState("");
+  const [sourceFilter, setSourceFilter] = useState<"all" | "official" | "demo">("all");
+  const [visibleLimit, setVisibleLimit] = useState(40);
   const [products, setProducts] = useState<LibraryProduct[]>([]);
+  const [kbStatus, setKbStatus] = useState<{
+    production_strict_mode: boolean;
+    official_verified_products: number;
+    official_verified_uses: number;
+    demo_reference_products: number;
+    official_sources: Array<{
+      id: string;
+      document_title: string;
+      document_url: string;
+      publication_date: string;
+      checked_at: string;
+    }>;
+  } | null>(null);
+  const [cibrcSyncLoading, setCibrcSyncLoading] = useState(false);
   const [showAdmin, setShowAdmin] = useState(false);
   const [adminToken, setAdminToken] = useState("");
   const [newProdName, setNewProdName] = useState("");
@@ -200,6 +217,80 @@ export function LibraryScreen() {
     }
   };
 
+  const loadKbStatus = async () => {
+    if (isOffline) return;
+    try {
+      const res = await apiFetch<NonNullable<typeof kbStatus>>("/api/kb-status");
+      setKbStatus(res);
+    } catch {
+      // Ignore gracefully when offline
+    }
+  };
+
+  const triggerCibrcSync = async () => {
+    if (!adminToken.trim()) {
+      showToast("Enter X-Admin-Token first (dev default: demo-admin-token)");
+      return;
+    }
+    setCibrcSyncLoading(true);
+    try {
+      const res = await apiFetch<{ total_products_upserted: number; total_uses_upserted: number; errors: string[] }>(
+        "/api/admin/sync-cibrc",
+        {
+          method: "POST",
+          headers: { "X-Admin-Token": adminToken },
+        }
+      );
+      showToast(
+        `Synced ${res.total_products_upserted} official CIB&RC products & ${res.total_uses_upserted} crop uses!`
+      );
+      await Promise.all([loadProducts(), loadKbStatus()]);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "CIB&RC portal sync failed");
+    } finally {
+      setCibrcSyncLoading(false);
+    }
+  };
+
+  const downloadPostgresSql = async () => {
+    if (!adminToken.trim()) {
+      showToast("Enter X-Admin-Token first (dev default: demo-admin-token)");
+      return;
+    }
+    try {
+      const resp = await fetch(`${API_BASE}/api/admin/export-postgres`, {
+        headers: { "X-Admin-Token": adminToken },
+      });
+      if (!resp.ok) throw new Error("Export authorization failed");
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "krishikavach_postgres.sql";
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast("Downloaded PostgreSQL schema & verified records (.sql)");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "PostgreSQL export failed");
+    }
+  };
+
+  const createSqliteBackup = async () => {
+    if (!adminToken.trim()) {
+      showToast("Enter X-Admin-Token first (dev default: demo-admin-token)");
+      return;
+    }
+    try {
+      const res = await apiFetch<{ backup_file: string }>("/api/admin/backup", {
+        method: "POST",
+        headers: { "X-Admin-Token": adminToken },
+      });
+      showToast(`Backup created: ${res.backup_file}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Backup failed");
+    }
+  };
+
   const loadProducts = async () => {
     if (isOffline && offlineBundle) {
       setProducts(
@@ -231,8 +322,16 @@ export function LibraryScreen() {
 
   useEffect(() => {
     loadProducts();
+    loadKbStatus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search, demoMode, isOffline]);
+
+  const filteredProducts = products.filter((p) => {
+    if (sourceFilter === "official") return !p.is_demo;
+    if (sourceFilter === "demo") return p.is_demo;
+    return true;
+  });
+  const shownProducts = filteredProducts.slice(0, visibleLimit);
 
   const selectForVerification = (p: LibraryProduct) => {
     setConfirmedProduct({
@@ -318,10 +417,59 @@ export function LibraryScreen() {
           <input
             type="text"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setVisibleLimit(40);
+            }}
             placeholder={lang === "kn" ? "ಔಷಧಿ ಹೆಸರು ಅಥವಾ ರಾಸಾಯನಿಕ ಹುಡುಕಿ..." : "Search product, brand, or active ingredient..."}
             className="w-full rounded-2xl border border-stone-300 pl-10 pr-3 py-2.5 text-sm"
           />
+        </div>
+
+        {/* Official CIB&RC vs Demo Filter & Real-Time KB Counts */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                { id: "all", label: lang === "kn" ? "ಎಲ್ಲಾ" : `All (${products.length})` },
+                {
+                  id: "official",
+                  label:
+                    lang === "kn"
+                      ? `ಅಧಿಕೃತ CIB&RC (${products.filter((x) => !x.is_demo).length})`
+                      : `Official CIB&RC (${products.filter((x) => !x.is_demo).length})`,
+                },
+                {
+                  id: "demo",
+                  label:
+                    lang === "kn"
+                      ? `ಡೆಮೊ (${products.filter((x) => x.is_demo).length})`
+                      : `Demo (${products.filter((x) => x.is_demo).length})`,
+                },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setSourceFilter(tab.id);
+                  setVisibleLimit(40);
+                }}
+                className={`px-3 py-1.5 rounded-full text-xs font-bold transition-colors ${
+                  sourceFilter === tab.id
+                    ? "bg-[#174D35] text-white"
+                    : "bg-stone-100 text-stone-700 hover:bg-stone-200"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+          {kbStatus && kbStatus.official_verified_products > 0 && (
+            <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full">
+              {kbStatus.official_verified_uses} Official PPQS Approved Uses
+            </span>
+          )}
         </div>
       </div>
 
@@ -347,6 +495,47 @@ export function LibraryScreen() {
             >
               Load Queue
             </button>
+          </div>
+
+          {/* One-Click Official Govt Portal Sync & Production PostgreSQL Export */}
+          <div className="rounded-2xl bg-stone-800/90 border border-emerald-500/40 p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold text-emerald-300">
+                Official Govt of India PPQS Sync &amp; PostgreSQL Migration
+              </div>
+              {kbStatus && (
+                <span className="text-[11px] text-stone-300">
+                  Strict Mode: {kbStatus.production_strict_mode ? "ON" : "OFF"}
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={triggerCibrcSync}
+                disabled={cibrcSyncLoading}
+                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-xs font-bold text-white inline-flex items-center gap-1.5"
+              >
+                {cibrcSyncLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                Sync Official CIB&amp;RC PDFs (ppqs.gov.in)
+              </button>
+              <button
+                type="button"
+                onClick={downloadPostgresSql}
+                className="px-3 py-2 rounded-xl bg-sky-700 hover:bg-sky-600 text-xs font-bold text-white inline-flex items-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Export PostgreSQL (.sql)
+              </button>
+              <button
+                type="button"
+                onClick={createSqliteBackup}
+                className="px-3 py-2 rounded-xl bg-stone-700 hover:bg-stone-600 text-xs font-bold text-white inline-flex items-center gap-1.5"
+              >
+                <Database className="w-3.5 h-3.5" />
+                Backup DB
+              </button>
+            </div>
           </div>
           {stagingItems.length > 0 && (
             <div className="space-y-1.5 pt-1">
@@ -533,7 +722,7 @@ export function LibraryScreen() {
 
       {/* Product Cards */}
       <div className="space-y-3">
-        {products.map((p) => (
+        {shownProducts.map((p) => (
           <div
             key={p.id}
             className="bg-white rounded-3xl p-4 border border-stone-200 shadow-sm space-y-2.5"
@@ -542,9 +731,13 @@ export function LibraryScreen() {
               <div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <h2 className="font-bold text-base text-gray-900">{p.product_name}</h2>
-                  {p.is_demo && (
+                  {p.is_demo ? (
                     <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold">
                       DEMO
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded bg-sky-100 text-sky-900 text-[10px] font-bold">
+                      OFFICIAL CIB&amp;RC
                     </span>
                   )}
                   <span
@@ -561,8 +754,18 @@ export function LibraryScreen() {
                   {p.formulation} • {p.active_ingredients.join(", ")} • {lang === "kn" ? "ವಿಷದ ಗುರುತು:" : "Band:"}{" "}
                   <strong>{p.toxicity_band}</strong>
                 </div>
-                <div className="text-[11px] text-stone-500 mt-0.5">
-                  {p.source.publisher} • {lang === "kn" ? "ಪರಿಶೀಲನೆ:" : "Verified:"} {p.verified_at}
+                <div className="text-[11px] text-stone-500 mt-0.5 flex flex-wrap items-center gap-1.5">
+                  <span>{p.source.publisher} • {lang === "kn" ? "ಪರಿಶೀಲನೆ:" : "Verified:"} {p.verified_at}</span>
+                  {p.source.document_url && (
+                    <a
+                      href={p.source.document_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-0.5 text-[#2E7CF6] hover:underline font-semibold"
+                    >
+                      PDF <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
                 </div>
               </div>
             </div>
@@ -602,6 +805,16 @@ export function LibraryScreen() {
             </div>
           </div>
         ))}
+
+        {filteredProducts.length > shownProducts.length && (
+          <button
+            type="button"
+            onClick={() => setVisibleLimit((v) => v + 60)}
+            className="w-full py-3 rounded-2xl bg-white border border-slate-200 text-xs font-extrabold text-[#174D35] hover:bg-slate-50 shadow-sm"
+          >
+            Show More ({filteredProducts.length - shownProducts.length} remaining)
+          </button>
+        )}
       </div>
     </div>
   );

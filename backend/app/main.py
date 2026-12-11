@@ -15,7 +15,7 @@ from typing import Optional
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 
 from .ai_engine import (
     ai_explain_verification,
@@ -30,6 +30,7 @@ from .ai_engine import (
     web_extract_structured_evidence,
     web_lookup_unverified_reference,
 )
+from .cibrc_sync import sync_cibrc_to_db
 from .config import get_settings
 from .crop_disease_service import (
     BENCHMARK_METADATA,
@@ -38,6 +39,14 @@ from .crop_disease_service import (
 )
 from .database import backup_database, get_db, init_db
 from .dosage_calculator import calculate_verified_dosage
+from .pg_export import generate_postgres_sql
+from .soil_service import (
+    KARNATAKA_DISTRICTS,
+    analyze_soil_photo_gemini,
+    evaluate_soil_efficiency_profile,
+    fetch_live_soil_and_weather,
+    recommend_verified_pesticides_for_soil,
+)
 from .ingest_service import (
     SAMPLE_CIBRC_BULLETIN_TEXT,
     commit_ingested_records,
@@ -428,9 +437,11 @@ def list_products(
     search: Optional[str] = Query(default=None),
     include_demo: bool = Query(default=True),
 ):
+    strict = get_settings().production_strict_mode
+    effective_include_demo = False if strict else include_demo
     with get_db() as conn:
         query = """
-            SELECT p.*, s.publisher, s.document_title, s.publication_date, s.checked_at,
+            SELECT p.*, s.publisher, s.document_title, s.document_url, s.publication_date, s.checked_at,
                    si.toxicity_band
             FROM products p
             JOIN sources s ON s.id = p.source_id
@@ -438,7 +449,7 @@ def list_products(
         """
         params: list = []
         clauses: list[str] = []
-        if not include_demo:
+        if not effective_include_demo:
             clauses.append("p.is_demo = 0")
         if search:
             clauses.append("(lower(p.product_name) LIKE ? OR lower(p.brand_names_json) LIKE ? OR lower(p.active_ingredients_json) LIKE ?)")
@@ -449,12 +460,15 @@ def list_products(
         query += " ORDER BY p.is_demo ASC, p.product_name ASC"
 
         rows = conn.execute(query, params).fetchall()
+        uses_by_prod: dict[str, list[dict]] = {}
+        for u in conn.execute(
+            "SELECT id, product_id, crop, crop_kn, pest, pest_kn, dosage_value, dosage_unit, phi_days, is_prohibited, verification_status FROM approved_uses"
+        ).fetchall():
+            uses_by_prod.setdefault(u["product_id"], []).append(dict(u))
+
         products = []
         for r in rows:
-            uses = conn.execute(
-                "SELECT id, crop, crop_kn, pest, pest_kn, dosage_value, dosage_unit, phi_days, is_prohibited, verification_status FROM approved_uses WHERE product_id = ?",
-                (r["id"],),
-            ).fetchall()
+            uses = uses_by_prod.get(r["id"], [])
             products.append(
                 {
                     "id": r["id"],
@@ -474,13 +488,39 @@ def list_products(
                         "id": r["source_id"],
                         "publisher": r["publisher"],
                         "document_title": r["document_title"],
+                        "document_url": r["document_url"],
                         "publication_date": r["publication_date"],
                         "checked_at": r["checked_at"],
                     },
-                    "approved_uses": [dict(u) for u in uses],
+                    "approved_uses": uses,
                 }
             )
     return {"products": products, "count": len(products)}
+
+
+@app.get("/api/kb-status", tags=["Library"])
+def get_kb_status():
+    """Return official CIB&RC (`is_demo = 0`) vs demo (`is_demo = 1`) counts & production strict state."""
+    strict = get_settings().production_strict_mode
+    with get_db() as conn:
+        official_products = conn.execute("SELECT COUNT(*) FROM products WHERE is_demo = 0 AND record_status = 'VERIFIED'").fetchone()[0]
+        official_uses = conn.execute(
+            "SELECT COUNT(*) FROM approved_uses u JOIN products p ON p.id = u.product_id WHERE p.is_demo = 0 AND u.verification_status = 'VERIFIED'"
+        ).fetchone()[0]
+        demo_products = conn.execute("SELECT COUNT(*) FROM products WHERE is_demo = 1").fetchone()[0]
+        official_sources = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id, publisher, document_title, document_url, publication_date, checked_at FROM sources WHERE id LIKE 'src-cibrc-official-%' ORDER BY checked_at DESC"
+            ).fetchall()
+        ]
+    return {
+        "production_strict_mode": strict,
+        "official_verified_products": official_products,
+        "official_verified_uses": official_uses,
+        "demo_reference_products": demo_products,
+        "official_sources": official_sources,
+    }
 
 
 @app.get("/api/product/{product_id}", tags=["Library"])
@@ -703,6 +743,9 @@ async def voice_tts(req: VoiceTTSRequest):
 def get_offline_bundle():
     """Return verified products, approved uses, safety & sources with sync timestamp for local caching."""
     synced_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    strict = get_settings().production_strict_mode
+    prod_where = " WHERE is_demo = 0" if strict else ""
+    rel_where = " WHERE product_id IN (SELECT id FROM products WHERE is_demo = 0)" if strict else ""
     with get_db() as conn:
         sources = [dict(r) for r in conn.execute("SELECT * FROM sources").fetchall()]
         products = [
@@ -719,7 +762,7 @@ def get_offline_bundle():
                 "source_id": r["source_id"],
                 "is_demo": bool(r["is_demo"]),
             }
-            for r in conn.execute("SELECT * FROM products").fetchall()
+            for r in conn.execute(f"SELECT * FROM products{prod_where}").fetchall()
         ]
         approved_uses = [
             {
@@ -727,7 +770,7 @@ def get_offline_bundle():
                 "treated_area_required": bool(u["treated_area_required"]),
                 "is_prohibited": bool(u["is_prohibited"]),
             }
-            for u in conn.execute("SELECT * FROM approved_uses").fetchall()
+            for u in conn.execute(f"SELECT * FROM approved_uses{rel_where}").fetchall()
         ]
         safety = [
             {
@@ -743,7 +786,7 @@ def get_offline_bundle():
                 "first_aid_kn": json.loads(s["first_aid_kn_json"]),
                 "verified_at": s["verified_at"],
             }
-            for s in conn.execute("SELECT * FROM safety_information").fetchall()
+            for s in conn.execute(f"SELECT * FROM safety_information{rel_where}").fetchall()
         ]
 
     return {
@@ -1228,6 +1271,33 @@ def admin_ingest_commit(req: AdminIngestCommitRequest):
         return commit_ingested_records(conn, req)
 
 
+@app.post("/api/admin/sync-cibrc", dependencies=[Depends(require_admin)], tags=["Admin"])
+def admin_sync_cibrc(
+    force_download: bool = Query(default=False),
+    max_products_per_category: int = Query(default=150, ge=5, le=400),
+):
+    """Download and parse official Government of India PPQS CIB&RC PDFs into verified non-demo records."""
+    with get_db() as conn:
+        return sync_cibrc_to_db(
+            conn,
+            categories=["insecticides", "fungicides", "herbicides"],
+            force_download=force_download,
+            max_products_per_category=max_products_per_category,
+        )
+
+
+@app.get("/api/admin/export-postgres", dependencies=[Depends(require_admin)], tags=["Admin"])
+def admin_export_postgres(include_demo: bool = Query(default=False)):
+    """Export PostgreSQL DDL + verified non-demo records as a downloadable .sql script."""
+    with get_db() as conn:
+        sql_text = generate_postgres_sql(conn, include_demo=include_demo)
+    return PlainTextResponse(
+        content=sql_text,
+        media_type="application/sql",
+        headers={"Content-Disposition": 'attachment; filename="krishikavach_postgres.sql"'},
+    )
+
+
 @app.post("/api/admin/backup", dependencies=[Depends(require_admin)], tags=["Admin"])
 def admin_backup():
     path = backup_database()
@@ -1324,4 +1394,78 @@ def rd_validation_info():
             {"metric": "Kannada intent recognition", "target": ">= 90% target on held-out farmer queries"},
             {"metric": "Crop disease field proof", "target": "Per-class precision/recall on expert-labelled KVK farm photos"},
         ],
+    }
+
+
+@app.get("/api/soil-districts", tags=["Soil Assist"])
+def list_soil_districts():
+    """Return Karnataka district presets with coordinates for location-based soil telemetry."""
+    return {
+        "districts": [
+            {"name": name, **meta}
+            for name, meta in KARNATAKA_DISTRICTS.items()
+        ]
+    }
+
+
+@app.post("/api/soil-analyze", tags=["Soil Assist"])
+async def soil_analyze(
+    request: Request,
+    image: Optional[UploadFile] = File(default=None),
+    sample_key: Optional[str] = Form(default=None),
+    district: Optional[str] = Form(default="Mysuru"),
+    latitude: Optional[float] = Form(default=None),
+    longitude: Optional[float] = Form(default=None),
+    crop: Optional[str] = Form(default=None),
+    pest: Optional[str] = Form(default=None),
+):
+    """Analyze uploaded soil photo + live location telemetry and match verified CIB&RC options with efficiency guidance."""
+    check_rate_limit(request)
+
+    filename = None
+    raw_bytes = None
+    content_type = None
+    if image is not None:
+        filename = image.filename
+        content_type = image.content_type
+        raw_bytes = await image.read()
+        ok, err_msg = validate_uploaded_image(raw_bytes, content_type)
+        if not ok:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=err_msg)
+
+    dist_meta = KARNATAKA_DISTRICTS.get(district or "Mysuru", KARNATAKA_DISTRICTS["Mysuru"])
+    lat = latitude if latitude is not None else dist_meta["lat"]
+    lon = longitude if longitude is not None else dist_meta["lon"]
+
+    (visual, vision_provider), telemetry = await asyncio.gather(
+        analyze_soil_photo_gemini(raw_bytes, content_type, filename, sample_key),
+        fetch_live_soil_and_weather(lat, lon),
+    )
+
+    flags = evaluate_soil_efficiency_profile(visual, telemetry)
+    with get_db() as conn:
+        recommendations = recommend_verified_pesticides_for_soil(conn, crop=crop, pest=pest, soil_flags=flags)
+
+    return {
+        "location": {
+            "district": district or "Custom GPS",
+            "latitude": round(lat, 4),
+            "longitude": round(lon, 4),
+            "regional_baseline": dist_meta["typical_soil"],
+        },
+        "visual_assessment": {
+            **visual,
+            "vision_provider": vision_provider,
+        },
+        "telemetry": telemetry,
+        "efficiency_profile": flags,
+        "verified_recommendations": recommendations,
+        "scientific_disclaimer_en": (
+            "Camera photos assess surface texture/wetness only; geospatial SoilGrids & Open-Meteo telemetry are location estimates, "
+            "not a lab NPK test. Only CIB&RC / verified non-prohibited products matching your crop are recommended below."
+        ),
+        "scientific_disclaimer_kn": (
+            "ಫೋಟೋ ಮಣ್ಣಿನ ಮೇಲ್ಮೈ ತೇವಾಂಶ ಮತ್ತು ವಿನ್ಯಾಸವನ್ನು ಮಾತ್ರ ತೋರಿಸುತ್ತದೆ; ಸ್ಥಳದ ಡೇಟಾ ಅಂದಾಜು ಮಾಹಿತಿಯಾಗಿದೆ. "
+            "ಕೆಳಗೆ ತೋರಿಸಿರುವುದು ಪರಿಶೀಲಿತ CIB&RC ಔಷಧಿಗಳು ಮಾತ್ರ."
+        ),
     }

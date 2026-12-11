@@ -881,3 +881,89 @@ def test_open_ended_ai_voice_question_answers_in_kannada(isolated_db, monkeypatc
     assert body["ai_generated"] is True
     assert body["intent"] == "GENERAL_AI_QA"
     assert "ಮಳೆ" in body["confirmation_prompt_kn"]
+
+
+def test_production_strict_mode_and_postgres_export(isolated_db, monkeypatch):
+    from app.cibrc_sync import _parse_dosage_and_water, _parse_phi_days
+    from app.pg_export import generate_postgres_sql
+
+    # Verify strict CIB&RC helper parsing never invents missing PHI or percentage conversions
+    assert _parse_phi_days("03") == 3
+    assert _parse_phi_days("-") is None
+    assert _parse_dosage_and_water("0.05%", "500", "EC") == (None, None, 500.0, False)
+    assert _parse_dosage_and_water("500 ml", "500-750", "SC") == (500.0, "ml/ha", 500.0, True)
+
+    # Enable strict mode -> demo records (is_demo = 1) must be excluded cleanly
+    monkeypatch.setenv("PRODUCTION_STRICT_MODE", "true")
+    get_settings.cache_clear()
+
+    client = TestClient(app)
+    r_prod = client.get("/api/products")
+    assert r_prod.status_code == 200
+    assert r_prod.json()["count"] == 0
+
+    r_kb = client.get("/api/kb-status")
+    assert r_kb.status_code == 200
+    assert r_kb.json()["production_strict_mode"] is True
+
+    # Postgres export requires admin token and omits demo data by default
+    r_unauth = client.get("/api/admin/export-postgres")
+    assert r_unauth.status_code == 401
+    r_sql = client.get("/api/admin/export-postgres", headers={"X-Admin-Token": "test-secret-token"})
+    assert r_sql.status_code == 200
+    assert "CREATE TABLE IF NOT EXISTS products" in r_sql.text
+    assert "demo-prod-coragen" not in r_sql.text
+
+    with get_db(isolated_db) as conn:
+        full_sql = generate_postgres_sql(conn, include_demo=True)
+        assert "demo-prod-coragen" in full_sql
+    get_settings.cache_clear()
+
+
+def test_soil_photo_location_advisor_and_efficiency_rules(isolated_db, monkeypatch):
+    async def mock_live_telemetry(lat: float, lon: float):
+        return {
+            "weather_available": True,
+            "soilgrids_available": True,
+            "latitude": lat,
+            "longitude": lon,
+            "temperature_c": 29.0,
+            "humidity_pct": 68,
+            "wind_speed_kmh": 9.5,
+            "rain_prob_6h": 70,  # high rain risk -> should warn on granular/washout
+            "soil_temp_0cm_c": 27.5,
+            "soil_moisture_0_1cm": 0.42,  # saturated soil
+            "soil_ph_est": 7.9,  # alkaline
+            "clay_pct": 41.0,
+            "sand_pct": 24.0,
+        }
+
+    monkeypatch.setattr("app.main.fetch_live_soil_and_weather", mock_live_telemetry)
+    client = TestClient(app)
+
+    r_dist = client.get("/api/soil-districts")
+    assert r_dist.status_code == 200
+    assert any(d["name"] == "Mysuru" for d in r_dist.json()["districts"])
+
+    # Test waterlogged preset on Tomato -> must flag washout risk & never recommend prohibited Monocrotophos
+    res = client.post(
+        "/api/soil-analyze",
+        data={"sample_key": "waterlogged", "district": "Mysuru", "crop": "Tomato"},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["visual_assessment"]["is_soil_image"] is True
+    assert body["efficiency_profile"]["is_waterlogged"] is True
+    assert body["efficiency_profile"]["high_rain_risk"] is True
+    assert any("alkaline" in tip.lower() for tip in body["efficiency_profile"]["tips_en"])
+    recs = body["verified_recommendations"]
+    assert len(recs) >= 1
+    assert all("monocrotophos" not in r["product_name"].lower() for r in recs)
+
+    # Test blurry/unclear soil preset -> must trigger visual uncertainty flag
+    res_unclear = client.post(
+        "/api/soil-analyze",
+        data={"sample_key": "unclear", "district": "Bellary", "crop": "Cotton"},
+    )
+    assert res_unclear.status_code == 200
+    assert res_unclear.json()["visual_assessment"]["is_soil_image"] is False

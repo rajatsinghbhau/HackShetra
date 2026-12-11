@@ -3,6 +3,7 @@ export type Language = "kn" | "en";
 export type ScreenId =
   | "home"
   | "crop-check"
+  | "soil-check"
   | "scan"
   | "confirm"
   | "verify"

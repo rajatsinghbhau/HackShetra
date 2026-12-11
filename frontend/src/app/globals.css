@@ -1,14 +1,16 @@
 @import "tailwindcss";
 
 :root {
-  --bg-canvas: #f7f8f3;
+  --bg-canvas: #f4f7fb;
   --bg-card: #ffffff;
+  --brand-sky: #2e7cf6;
+  --brand-orange: #f97316;
   --brand-forest: #174d35;
   --brand-forest-hover: #113b28;
-  --brand-emerald: #2e9b62;
+  --brand-emerald: #22a06b;
   --warn-amber: #d97706;
   --danger-red: #dc2626;
-  --text-charcoal: #18221d;
+  --text-charcoal: #111827;
 }
 
 body {
