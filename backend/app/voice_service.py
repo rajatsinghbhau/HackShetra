@@ -131,7 +131,10 @@ async def transcribe_speech(
                     f"{s.ai_base_url.rstrip('/')}/audio/transcriptions",
                     headers={"Authorization": f"Bearer {s.ai_api_key}"},
                     files={"file": (filename, audio_bytes, content_type)},
-                    data={"model": "whisper-large-v3-turbo", "language": lang_code},
+                    data={
+                        "model": "whisper-large-v3-turbo",
+                        "prompt": "KrishiKavach farming query in Kannada or English: Coragen, Confidor, Mancozeb, Blitox, Saaf, Tomato, Chilli, Paddy, Potato.",
+                    },
                 )
                 resp.raise_for_status()
                 transcript = resp.json().get("text", "").strip()

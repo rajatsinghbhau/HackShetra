@@ -916,6 +916,7 @@ async def web_verify_direct(request: Request, req: VerifyUseRequest):
             "verification": initial.model_dump(),
             "web_evidence": {
                 "summary_en": evidence.get("summary_en"),
+                "summary_kn": evidence.get("summary_kn") or evidence.get("summary_en"),
                 "sources": evidence.get("sources", []),
                 "status": evidence.get("status", "UNCERTAIN"),
             },
@@ -1058,6 +1059,7 @@ async def web_verify_direct(request: Request, req: VerifyUseRequest):
         "verification": final_ver.model_dump(),
         "web_evidence": {
             "summary_en": evidence.get("summary_en"),
+            "summary_kn": evidence.get("summary_kn") or evidence.get("summary_en"),
             "sources": evidence.get("sources", []),
             "status": evidence.get("status"),
         },

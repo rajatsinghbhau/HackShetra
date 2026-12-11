@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useApp } from "@/context/AppContext";
 import { apiFetch } from "@/lib/api";
+import { localizeCrop } from "@/lib/i18n";
 import { CropDiagnosisResult } from "@/types/krishi";
 
 const LEAF_SAMPLES = [
@@ -25,42 +26,48 @@ const LEAF_SAMPLES = [
     crop: "Chilli",
     labelEn: "Chilli Leaf Spots",
     labelKn: "ಮೆಣಸಿನಕಾಯಿ ಎಲೆ ಚುಕ್ಕೆ",
-    tag: "Karnataka Chilli Ref",
+    tagEn: "Karnataka Chilli Ref",
+    tagKn: "ಕರ್ನಾಟಕ ಮೆಣಸಿನಕಾಯಿ ಉದಾ",
   },
   {
     key: "tomato_early_blight",
     crop: "Tomato",
     labelEn: "Tomato Ring Spots",
     labelKn: "ಟೊಮೆಟೊ ಉಂಗುರ ಕಲೆ",
-    tag: "PlantDoc / Fungal",
+    tagEn: "PlantDoc / Fungal",
+    tagKn: "ಶಿಲೀಂಧ್ರ ರೋಗ",
   },
   {
     key: "paddy_blast",
     crop: "Paddy",
     labelEn: "Paddy Leaf Blast",
     labelKn: "ಭತ್ತದ ಬೆಂಕಿ ರೋಗ",
-    tag: "Cereal Crop / Fungal",
+    tagEn: "Cereal Crop / Fungal",
+    tagKn: "ಭತ್ತದ ಶಿಲೀಂಧ್ರ ರೋಗ",
   },
   {
     key: "cotton_aphids",
     crop: "Cotton",
     labelEn: "Cotton Curled Leaf",
     labelKn: "ಹತ್ತಿ ಎಲೆ ಮುದುಡುವಿಕೆ",
-    tag: "Sucking Pest",
+    tagEn: "Sucking Pest",
+    tagKn: "ರಸ ಹೀರುವ ಕೀಟ",
   },
   {
     key: "tomato_fruit_borer",
     crop: "Tomato",
     labelEn: "Tomato Fruit Hole",
     labelKn: "ಟೊಮೆಟೊ ಕಾಯಿ ರಂಧ್ರ",
-    tag: "Insect Pest",
+    tagEn: "Insect Pest",
+    tagKn: "ಕಾಯಿ ಕೊರೆಯುವ ಹುಳು",
   },
   {
     key: "unclear_leaf",
     crop: "",
     labelEn: "Blurry / Unclear Leaf",
     labelKn: "ಅಸ್ಪಷ್ಟ ಎಲೆ ಚಿತ್ರ",
-    tag: "Uncertainty Gate",
+    tagEn: "Uncertainty Gate",
+    tagKn: "ಅನಿಶ್ಚಿತತೆ ಪರೀಕ್ಷೆ",
   },
 ];
 
@@ -208,7 +215,7 @@ export function CropCheckScreen() {
                     : "bg-[#F7F8F3] text-stone-700 border-stone-200 hover:bg-stone-100"
                 }`}
               >
-                {c === "Auto" ? (lang === "kn" ? "ಸ್ವಯಂ ಪತ್ತೆ (Auto)" : "Auto-Detect") : c}
+                {c === "Auto" ? (lang === "kn" ? "ಸ್ವಯಂ ಪತ್ತೆ" : "Auto-Detect") : lang === "kn" ? localizeCrop(c, "kn").split(" (")[0] : c}
               </button>
             ))}
           </div>
@@ -290,7 +297,7 @@ export function CropCheckScreen() {
                 <div className="text-xs font-bold text-[#174D35]">
                   {lang === "kn" ? s.labelKn : s.labelEn}
                 </div>
-                <div className="text-[10px] text-stone-500 mt-0.5">{s.tag}</div>
+                <div className="text-[10px] text-stone-500 mt-0.5">{lang === "kn" ? s.tagKn : s.tagEn}</div>
               </button>
             ))}
           </div>

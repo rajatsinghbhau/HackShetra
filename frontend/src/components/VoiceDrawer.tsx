@@ -22,13 +22,22 @@ interface VoiceResult {
   uncertain?: boolean;
 }
 
-const QUICK_KANNADA_PHRASES = [
-  "ಈ ಎಲೆಗೆ ಏನಾಗಿದೆ?",
-  "ಮಳೆ ಬರುವಾಗ ಸಿಂಪಡಿಸಬಹುದೇ?",
-  "ಟೊಮೆಟೊ ಬೆಳೆಗೆ ಕೊರಾಜನ್ ಸಿಂಪಡಿಸಬಹುದೇ?",
-  "15 ಲೀಟರ್ ಟ್ಯಾಂಕ್‌ಗೆ ಎಷ್ಟು ಹಾಕಬೇಕು?",
-  "ಕೊಯ್ಲು ಯಾವಾಗ ಮಾಡಬಹುದು?",
-];
+const QUICK_PHRASES: Record<"kn" | "en", string[]> = {
+  kn: [
+    "ಈ ಎಲೆಗೆ ಏನಾಗಿದೆ?",
+    "ಮಳೆ ಬರುವಾಗ ಸಿಂಪಡಿಸಬಹುದೇ?",
+    "ಟೊಮೆಟೊ ಬೆಳೆಗೆ ಕೊರಾಜನ್ ಸಿಂಪಡಿಸಬಹುದೇ?",
+    "15 ಲೀಟರ್ ಟ್ಯಾಂಕ್‌ಗೆ ಎಷ್ಟು ಹಾಕಬೇಕು?",
+    "ಕೊಯ್ಲು ಯಾವಾಗ ಮಾಡಬಹುದು?",
+  ],
+  en: [
+    "What happened to this leaf?",
+    "Can I spray during rain?",
+    "Can I spray Coragen on Tomato?",
+    "How much for a 15L tank?",
+    "When can I harvest?",
+  ],
+};
 
 export function VoiceDrawer() {
   const {
@@ -208,8 +217,13 @@ export function VoiceDrawer() {
         setListening(false);
         analyzeTranscript(spoken);
       };
-      recognition.onerror = () => {
+      recognition.onerror = (ev: { error?: string }) => {
         setListening(false);
+        const errCode = ev?.error || "";
+        if (errCode === "language-not-supported" || errCode === "service-not-allowed") {
+          void startRecordedUploadFallback();
+          return;
+        }
         setErrorMsg(
           lang === "kn"
             ? "ಧ್ವನಿ ಕೇಳಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ಬಟನ್ ಅಥವಾ ಟೈಪಿಂಗ್ ಬಳಸಿ."
@@ -355,7 +369,7 @@ export function VoiceDrawer() {
             </button>
           </div>
           <div className="flex flex-wrap gap-1.5">
-            {QUICK_KANNADA_PHRASES.map((phrase) => (
+            {QUICK_PHRASES[lang].map((phrase) => (
               <button
                 key={phrase}
                 onClick={() => {

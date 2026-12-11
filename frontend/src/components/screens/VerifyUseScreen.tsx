@@ -26,7 +26,7 @@ import {
 import { useApp } from "@/context/AppContext";
 import { StepProgressBar } from "@/components/StepProgressBar";
 import { apiFetch } from "@/lib/api";
-import { COMMON_CROPS, COMMON_PESTS } from "@/lib/i18n";
+import { COMMON_CROPS, COMMON_PESTS, localizeCrop, localizePest } from "@/lib/i18n";
 import { verifyUseOffline } from "@/lib/offline";
 import { VerificationResult } from "@/types/krishi";
 
@@ -79,6 +79,7 @@ export function VerifyUseScreen() {
     badge_en?: string;
     badge_kn?: string;
     summary_en: string;
+    summary_kn?: string;
     sources: Array<{ title: string; url: string }>;
   } | null>(null);
   const [targetMismatch, setTargetMismatch] = useState<{
@@ -184,6 +185,7 @@ export function VerifyUseScreen() {
         verification: VerificationResult;
         web_evidence: {
           summary_en: string;
+          summary_kn?: string;
           sources: Array<{ title: string; url: string }>;
           status: string;
         } | null;
@@ -231,6 +233,7 @@ export function VerifyUseScreen() {
             ? "ಅಧಿಕೃತ ವೆಬ್ ಸಾಕ್ಷ್ಯದಿಂದ ಪರಿಶೀಲಿತವಾಗಿದೆ"
             : "ವೆಬ್ ಮಾಹಿತಿ ಸಿಕ್ಕಿದೆ — ಪ್ರಮಾಣ/ಕಾಯುವ ದಿನ ಅಪೂರ್ಣ",
           summary_en: res.web_evidence.summary_en,
+          summary_kn: res.web_evidence.summary_kn || res.web_evidence.summary_en,
           sources: res.web_evidence.sources,
         });
       }
@@ -519,11 +522,19 @@ export function VerifyUseScreen() {
             </div>
             <div className="flex justify-between gap-2">
               <span className="text-stone-500 font-medium">{lang === "kn" ? "ಬೆಳೆ" : "Crop"}</span>
-              <span className="font-semibold text-right">{selectedCrop}</span>
+              <span className="font-semibold text-right">
+                {lang === "kn"
+                  ? verificationResult.matched_approved_use?.crop_kn || localizeCrop(selectedCrop, lang)
+                  : selectedCrop}
+              </span>
             </div>
             <div className="flex justify-between gap-2">
-              <span className="text-stone-500 font-medium">{lang === "kn" ? "ಕೀಟ" : "Pest"}</span>
-              <span className="font-semibold text-right">{selectedPest}</span>
+              <span className="text-stone-500 font-medium">{lang === "kn" ? "ಕೀಟ / ರೋಗ" : "Pest / Disease"}</span>
+              <span className="font-semibold text-right">
+                {lang === "kn"
+                  ? verificationResult.matched_approved_use?.pest_kn || localizePest(selectedPest, lang)
+                  : selectedPest}
+              </span>
             </div>
             <div className="pt-1.5 border-t border-stone-200 text-xs text-stone-700">
               <strong>{lang === "kn" ? "ಕಾರಣ:" : "Reason:"}</strong>{" "}
@@ -583,7 +594,11 @@ export function VerifyUseScreen() {
                       >
                         {lang === "kn" ? webLookupResult.badge_kn : webLookupResult.badge_en}
                       </div>
-                      <p className="text-stone-700 leading-relaxed">{webLookupResult.summary_en}</p>
+                      <p className="text-stone-700 leading-relaxed">
+                        {lang === "kn"
+                          ? webLookupResult.summary_kn || webLookupResult.summary_en
+                          : webLookupResult.summary_en}
+                      </p>
                       {webLookupResult.sources.length > 0 && (
                         <div className="space-y-1">
                           {webLookupResult.sources.map((src, i) => (
@@ -662,7 +677,11 @@ export function VerifyUseScreen() {
                   <div className="p-2 rounded-xl bg-white border border-emerald-200 text-[11px]">
                     <div className="font-bold text-[#174D35]">
                       {verificationResult.ai_assist.unverified_ai_note
-                        ? "AI Background Note (Unverified — Not Legal Approval)"
+                        ? lang === "kn"
+                          ? "AI ಹಿನ್ನೆಲೆ ಮಾಹಿತಿ (ಅಪರಿಶೀಲಿತ — ಕಾನೂನು ಅನುಮೋದನೆಯಲ್ಲ)"
+                          : "AI Background Note (Unverified — Not Legal Approval)"
+                        : lang === "kn"
+                        ? "AI ಸರಳ ಸಾರಾಂಶ"
                         : "AI Grounded Summary"}{" "}
                       ({verificationResult.ai_assist.latency_ms} ms)
                     </div>
@@ -969,7 +988,7 @@ export function VerifyUseScreen() {
                   disabled={aiQuickLoading}
                   className="px-3.5 py-2 rounded-xl bg-[#174D35] text-white text-xs font-bold"
                 >
-                  {aiQuickLoading ? "..." : "AI Check"}
+                  {aiQuickLoading ? "..." : lang === "kn" ? "AI ಪರಿಶೀಲನೆ" : "AI Check"}
                 </button>
               </div>
               <button
@@ -978,7 +997,7 @@ export function VerifyUseScreen() {
                 className="w-full py-2 px-3 rounded-xl bg-stone-900 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
               >
                 {suiteLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FlaskConical className="w-3.5 h-3.5" />}
-                <span>Run Live 5-Case AI + Rule Suite</span>
+                <span>{lang === "kn" ? "5-ಪರೀಕ್ಷೆಗಳ AI + ನಿಯಮ ಸೂಟ್ ಚಲಾಯಿಸಿ" : "Run Live 5-Case AI + Rule Suite"}</span>
               </button>
 
               {suiteReport && (

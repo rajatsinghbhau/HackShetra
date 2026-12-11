@@ -65,3 +65,57 @@ export const COMMON_PESTS = [
   { en: "Peach Leaf Curl", kn: "ಪೀಚ್ ಎಲೆ ಸುರುಳಿ ರೋಗ" },
   { en: "Septoria leaf spot", kn: "ಸೆಪ್ಟೋರಿಯಾ ಎಲೆ ಚುಕ್ಕೆ" },
 ];
+
+const EXTRA_CROP_KN: Record<string, string> = {
+  mango: "ಮಾವು",
+  grapes: "ದ್ರಾಕ್ಷಿ",
+  apple: "ಸೇಬು",
+  brinjal: "ಬದನೆಕಾಯಿ",
+  okra: "ಬೆಂಡೆಕಾಯಿ",
+  onion: "ಈರುಳ್ಳಿ",
+  cabbage: "ಎಲೆಕೋಸು",
+  maize: "ಮೆಕ್ಕೆಜೋಳ",
+  wheat: "ಗೋಧಿ",
+  sugarcane: "ಕಬ್ಬು",
+  groundnut: "ಶೇಂಗಾ",
+  "red gram": "ತೊಗರಿ",
+  soybean: "ಸೋಯಾಬೀನ್",
+  citrus: "ನಿಂಬೆ / ಕಿತ್ತಳೆ",
+  coffee: "ಕಾಫಿ",
+  rose: "ಗುಲಾಬಿ",
+  maple: "ಮೇಪಲ್ ಸಸ್ಯ",
+};
+
+const EXTRA_PEST_KN: Record<string, string> = {
+  whitefly: "ಬಿಳಿ ನೊಣ",
+  thrips: "ನುಸಿ / ಥ್ರಿಪ್ಸ್",
+  anthracnose: "ಆಂಥ್ರಾಕ್ನೋಸ್ ಕಪ್ಪು ಚುಕ್ಕೆ",
+  "powdery mildew": "ಬೂದಿ ರೋಗ",
+  "leaf rust": "ಎಲೆ ತುಕ್ಕು ರೋಗ",
+  "leaf blast": "ಭತ್ತದ ಬೆಂಕಿ ರೋಗ",
+  "brown spot": "ಕಂದು ಚುಕ್ಕೆ ರೋಗ",
+  "tikka leaf spot": "ಟಿಕ್ಕಾ ಎಲೆ ಚುಕ್ಕೆ ರೋಗ",
+  "purple blotch": "ನೇರಳೆ ಚುಕ್ಕೆ ರೋಗ",
+  "apple scab": "ಸೇಬು ಸ್ಕ್ಯಾಬ್ ರೋಗ",
+  "citrus canker": "ನಿಂಬೆ ಕ್ಯಾಂಕರ್ ರೋಗ",
+  "black spot": "ಕಪ್ಪು ಚುಕ್ಕೆ ರೋಗ",
+  "target spot": "ಟಾರ್ಗೆಟ್ ಎಲೆ ಚುಕ್ಕೆ",
+  "brown planthopper": "ಕಂದು ಜಿಗಿಹುಳು",
+  "yellow sigatoka": "ಹಳದಿ ಸಿಗಟೋಕಾ ಎಲೆ ಚುಕ್ಕೆ",
+};
+
+export function localizeCrop(crop: string, lang: Language): string {
+  if (lang !== "kn" || !crop) return crop;
+  const hit = COMMON_CROPS.find((c) => c.en.toLowerCase() === crop.trim().toLowerCase());
+  if (hit) return `${hit.kn} (${hit.en})`;
+  const kn = EXTRA_CROP_KN[crop.trim().toLowerCase()];
+  return kn ? `${kn} (${crop})` : crop;
+}
+
+export function localizePest(pest: string, lang: Language): string {
+  if (lang !== "kn" || !pest) return pest;
+  const hit = COMMON_PESTS.find((p) => p.en.toLowerCase() === pest.trim().toLowerCase());
+  if (hit) return `${hit.kn} (${hit.en})`;
+  const kn = EXTRA_PEST_KN[pest.trim().toLowerCase()];
+  return kn ? `${kn} (${pest})` : pest;
+}

@@ -1442,7 +1442,7 @@ async def web_extract_structured_evidence(
             '"toxicity_band":"Red"|"Yellow"|"Blue"|"Green"|"Unknown","dosage_value":number|null,"dosage_unit":string|null,'
             '"phi_days":integer|null,"application_conditions_en":string,"application_conditions_kn":string,'
             '"prohibition_reason_en":string|null,"prohibition_reason_kn":string|null,'
-            '"ppe":list[string],"precautions":list[string],"first_aid":list[string],"summary_en":string}'
+            '"ppe":list[string],"precautions":list[string],"first_aid":list[string],"summary_en":string,"summary_kn":string}'
         )
         struct_user = f"Query: {product_name} ({formulation}) on {crop} for {pest}\n\nSearch Findings:\n{raw_text}"
         parsed = await _call_groq_json(struct_sys, struct_user, timeout_s=10.0)
@@ -1468,6 +1468,7 @@ async def web_extract_structured_evidence(
             "status": st if st in {"SUPPORTED", "PROHIBITED", "UNCERTAIN"} else "UNCERTAIN",
             "parsed": parsed,
             "summary_en": parsed.get("summary_en") or raw_text,
+            "summary_kn": parsed.get("summary_kn") or (parsed.get("application_conditions_kn") or parsed.get("prohibition_reason_kn") or parsed.get("summary_en") or raw_text),
             "sources": sources[:6],
         }
     except Exception:
