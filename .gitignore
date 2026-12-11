@@ -1,0 +1,26 @@
+# Secrets & local databases
+.env
+.env.local
+.env.*
+!.env.example
+data/
+backend/data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Python
+backend/.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Node / Next.js
+frontend/node_modules/
+frontend/.next/
+frontend/out/

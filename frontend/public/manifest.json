@@ -1,0 +1,16 @@
+{
+  "name": "KrishiKavach — Farmer Pesticide Safety",
+  "short_name": "KrishiKavach",
+  "description": "Scan the bottle. Verify the use. Measure the mix. Protect the farmer. Record the spray.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAF9F5",
+  "theme_color": "#14532D",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
