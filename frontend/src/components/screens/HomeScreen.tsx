@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronUp,
   ClipboardList,
+  Leaf,
   Mic,
   RotateCcw,
   ScanLine,
@@ -98,14 +99,24 @@ export function HomeScreen() {
           </div>
         </button>
 
-        {/* Kannada Mic Quick Button */}
-        <button
-          onClick={() => setVoiceOpen(true)}
-          className="mt-3 w-full py-2.5 px-4 rounded-2xl bg-[#F7F8F3] hover:bg-emerald-50 border border-stone-200 text-[#174D35] font-semibold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors"
-        >
-          <Mic className="w-4 h-4 text-[#2E9B62]" />
-          <span>{t("speakNow", lang)}</span>
-        </button>
+        {/* Kannada Mic & Crop Leaf Problem Check */}
+        <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <button
+            onClick={() => setScreen("crop-check")}
+            className="w-full py-2.5 px-4 rounded-2xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[#174D35] font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors"
+          >
+            <Leaf className="w-4 h-4 text-[#2E9B62]" />
+            <span>{lang === "kn" ? "ಯಾವುದೇ ಸಸ್ಯ / ಎಲೆ ರೋಗ ಪರಿಶೀಲಿಸಿ" : "Check Any Plant / Leaf Disease"}</span>
+          </button>
+
+          <button
+            onClick={() => setVoiceOpen(true)}
+            className="w-full py-2.5 px-4 rounded-2xl bg-[#F7F8F3] hover:bg-emerald-50 border border-stone-200 text-[#174D35] font-semibold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors"
+          >
+            <Mic className="w-4 h-4 text-[#2E9B62]" />
+            <span>{t("speakNow", lang)}</span>
+          </button>
+        </div>
       </section>
 
       {/* Two Secondary Action Cards */}

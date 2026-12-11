@@ -17,7 +17,6 @@ import {
   MapPin,
   Mic,
   Search,
-  Send,
   Shield,
   Sparkles,
   Volume2,
@@ -35,6 +34,7 @@ export function VerifyUseScreen() {
   const {
     lang,
     confirmedProduct,
+    setConfirmedProduct,
     selectedCrop,
     setSelectedCrop,
     selectedPest,
@@ -47,6 +47,8 @@ export function VerifyUseScreen() {
     offlineBundle,
     speakText,
     setVoiceOpen,
+    cropDiagnosis,
+    showToast,
   } = useApp();
 
   const [cropSearch, setCropSearch] = useState("");
@@ -73,12 +75,20 @@ export function VerifyUseScreen() {
   const [webLookupLoading, setWebLookupLoading] = useState(false);
   const [webLookupResult, setWebLookupResult] = useState<{
     found: boolean;
+    auto_saved?: boolean;
     badge_en?: string;
     badge_kn?: string;
     summary_en: string;
     sources: Array<{ title: string; url: string }>;
   } | null>(null);
-  const [stagingSent, setStagingSent] = useState(false);
+  const [targetMismatch, setTargetMismatch] = useState<{
+    mismatch: boolean;
+    severity: string;
+    title_en: string;
+    title_kn: string;
+    message_en: string;
+    message_kn: string;
+  } | null>(null);
   const [suiteReport, setSuiteReport] = useState<{
     total: number;
     passed: number;
@@ -132,6 +142,25 @@ export function VerifyUseScreen() {
       .catch(() => setWeather(null));
   }, [district, isOffline]);
 
+  useEffect(() => {
+    const idx = cropDiagnosis?.selected_candidate_index ?? 0;
+    const cand = cropDiagnosis?.candidates?.[idx];
+    if (!cropDiagnosis?.farmer_confirmed_symptoms || !cand || !confirmedProduct || isOffline) {
+      setTargetMismatch(null);
+      return;
+    }
+    apiFetch<{ has_mismatch: boolean; alert: typeof targetMismatch }>("/api/crop-compatibility-check", {
+      method: "POST",
+      body: JSON.stringify({
+        target_category: cand.target_category,
+        active_ingredients: confirmedProduct.activeIngredients || [],
+        product_name: confirmedProduct.productName,
+      }),
+    })
+      .then((res) => setTargetMismatch(res.alert))
+      .catch(() => setTargetMismatch(null));
+  }, [cropDiagnosis, confirmedProduct, isOffline]);
+
   const useGpsWeather = () => {
     if (typeof navigator === "undefined" || !navigator.geolocation || isOffline) return;
     navigator.geolocation.getCurrentPosition(
@@ -146,47 +175,69 @@ export function VerifyUseScreen() {
     );
   };
 
-  const runWebLookup = async () => {
+  const runDirectWebVerify = async () => {
     if (!confirmedProduct || isOffline) return;
     setWebLookupLoading(true);
     setWebLookupResult(null);
-    setStagingSent(false);
     try {
-      const res = await apiFetch<NonNullable<typeof webLookupResult>>("/api/web-lookup", {
+      const res = await apiFetch<{
+        verification: VerificationResult;
+        web_evidence: {
+          summary_en: string;
+          sources: Array<{ title: string; url: string }>;
+          status: string;
+        } | null;
+        auto_saved: boolean;
+        resolved_product_id: string | null;
+      }>("/api/web-verify-direct", {
         method: "POST",
         body: JSON.stringify({
+          product_id: confirmedProduct.productId,
           product_name: confirmedProduct.productName,
           formulation: confirmedProduct.formulation,
+          active_ingredient: confirmedProduct.activeIngredients[0] || null,
+          concentration: confirmedProduct.concentration || null,
           crop: selectedCrop,
           pest: selectedPest,
+          farmer_confirmed_product: confirmedProduct.farmerConfirmed,
+          use_ai_assist: true,
         }),
       });
-      setWebLookupResult(res);
+
+      if (res.auto_saved) {
+        if (res.resolved_product_id) {
+          setConfirmedProduct({
+            ...confirmedProduct,
+            productId: res.resolved_product_id,
+            matchStatus: "EXACT_MATCH",
+          });
+        }
+        setVerificationResult(res.verification);
+        showToast(
+          lang === "kn"
+            ? "ಅಧಿಕೃತ ವೆಬ್ ದಾಖಲೆಯಿಂದ ತಕ್ಷಣ ಪರಿಶೀಲಿಸಲಾಗಿದೆ!"
+            : "Verified directly from live official web sources!"
+        );
+      }
+
+      if (res.web_evidence) {
+        setWebLookupResult({
+          found: true,
+          auto_saved: res.auto_saved,
+          badge_en: res.auto_saved
+            ? "VERIFIED VIA OFFICIAL WEB EVIDENCE"
+            : "WEB REFERENCES FOUND — Incomplete Dose/PHI (Cannot Auto-Approve)",
+          badge_kn: res.auto_saved
+            ? "ಅಧಿಕೃತ ವೆಬ್ ಸಾಕ್ಷ್ಯದಿಂದ ಪರಿಶೀಲಿತವಾಗಿದೆ"
+            : "ವೆಬ್ ಮಾಹಿತಿ ಸಿಕ್ಕಿದೆ — ಪ್ರಮಾಣ/ಕಾಯುವ ದಿನ ಅಪೂರ್ಣ",
+          summary_en: res.web_evidence.summary_en,
+          sources: res.web_evidence.sources,
+        });
+      }
     } catch {
       // Ignore quietly
     } finally {
       setWebLookupLoading(false);
-    }
-  };
-
-  const sendToStagingQueue = async () => {
-    if (!confirmedProduct || isOffline) return;
-    try {
-      await apiFetch("/api/staging-queue", {
-        method: "POST",
-        body: JSON.stringify({
-          product_name: confirmedProduct.productName,
-          formulation: confirmedProduct.formulation,
-          active_ingredients: confirmedProduct.activeIngredients,
-          crop: selectedCrop,
-          pest: selectedPest,
-          web_summary: webLookupResult?.summary_en || null,
-          source_urls: (webLookupResult?.sources || []).map((s) => s.url),
-        }),
-      });
-      setStagingSent(true);
-    } catch {
-      // Ignore quietly
     }
   };
 
@@ -251,7 +302,6 @@ export function VerifyUseScreen() {
       }
       setVerificationResult(res);
       setWebLookupResult(null);
-      setStagingSent(false);
       setShowEvidence(false);
       const spoken =
         lang === "kn"
@@ -354,6 +404,45 @@ export function VerifyUseScreen() {
           </button>
         }
       />
+
+      {/* KrishiKavach 2.0: Leaf-to-Bottle Compatibility Cross-Check Banner */}
+      {cropDiagnosis?.farmer_confirmed_symptoms && cropDiagnosis.candidates.length > 0 && (
+        <div
+          className={`rounded-3xl p-4 border-2 space-y-1.5 text-xs ${
+            targetMismatch
+              ? "bg-red-50 border-red-300 text-red-950"
+              : "bg-emerald-50/80 border-emerald-200 text-emerald-950"
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-extrabold flex items-center gap-1.5">
+              <AlertTriangle className={`w-4 h-4 ${targetMismatch ? "text-red-600" : "text-[#2E9B62]"}`} />
+              {targetMismatch
+                ? lang === "kn"
+                  ? targetMismatch.title_kn
+                  : targetMismatch.title_en
+                : lang === "kn"
+                ? "ಎಲೆ ರೋಗ ಪರಿಶೀಲನೆಯೊಂದಿಗೆ ಸಂಪರ್ಕಿತವಾಗಿದೆ"
+                : "Linked to Leaf Problem Check"}
+            </span>
+            <button
+              onClick={() => setScreen("crop-check")}
+              className="underline font-bold text-[11px]"
+            >
+              {lang === "kn" ? "ಬದಲಾಯಿಸಿ" : "Edit Leaf"}
+            </button>
+          </div>
+          <p className="leading-relaxed">
+            {targetMismatch
+              ? lang === "kn"
+                ? targetMismatch.message_kn
+                : targetMismatch.message_en
+              : lang === "kn"
+              ? `ಎಲೆ ಪರೀಕ್ಷೆಯ ಆಯ್ಕೆ: ${cropDiagnosis.candidates[cropDiagnosis.selected_candidate_index ?? 0]?.disease_name_kn || selectedPest} (${cropDiagnosis.candidates[cropDiagnosis.selected_candidate_index ?? 0]?.target_category}). ಈಗ ನಿಖರ ಸೂತ್ರದ ಪರಿಶೀಲನೆ ನಡೆಸಿ.`
+              : `Confirmed symptom candidate: ${cropDiagnosis.candidates[cropDiagnosis.selected_candidate_index ?? 0]?.disease_name || selectedPest} (${cropDiagnosis.candidates[cropDiagnosis.selected_candidate_index ?? 0]?.target_category}). Run exact pesticide verification below.`}
+          </p>
+        </div>
+      )}
 
       {/* Signature Verification Result Card (Screen 5) */}
       {verificationResult && (
@@ -458,34 +547,40 @@ export function VerifyUseScreen() {
                   : "Uncertainty notice: Lack of verified evidence is NOT necessarily a legal prohibition, but Green approval is blocked."}
               </div>
 
-              {/* Feature #4: Live Official ppqs.gov.in / Web Reference Lookup + Staging Queue */}
+              {/* Direct Official Web Evidence Verification (No Admin Required) */}
               {!isOffline && confirmedProduct && (
                 <div className="p-3 rounded-2xl bg-[#F7F8F3] border border-stone-200 space-y-2">
                   <button
                     type="button"
-                    onClick={runWebLookup}
+                    onClick={runDirectWebVerify}
                     disabled={webLookupLoading}
-                    className="w-full py-2 px-3 rounded-xl bg-white hover:bg-emerald-50 border border-[#174D35]/30 text-xs font-bold text-[#174D35] inline-flex items-center justify-center gap-1.5"
+                    className="w-full py-2.5 px-3 rounded-xl bg-[#174D35] hover:bg-[#113b28] disabled:opacity-60 text-xs font-bold text-white inline-flex items-center justify-center gap-1.5"
                   >
                     {webLookupLoading ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
-                      <Globe className="w-3.5 h-3.5 text-[#2E9B62]" />
+                      <Globe className="w-3.5 h-3.5 text-[#6EE7B7]" />
                     )}
                     <span>
                       {webLookupLoading
                         ? lang === "kn"
-                          ? "ಅಧಿಕೃತ ವೆಬ್ ದಾಖಲೆ ಹುಡುಕುತ್ತಿದೆ..."
-                          : "Searching official CIB&RC web references..."
+                          ? "ಅಧಿಕೃತ ವೆಬ್ ದಾಖಲೆಗಳಿಂದ ಪರಿಶೀಲಿಸುತ್ತಿದೆ..."
+                          : "Checking & verifying against official web sources..."
                         : lang === "kn"
-                        ? "ಅಧಿಕೃತ ವೆಬ್ ಮಾಹಿತಿ ಹುಡುಕಿ (ಅಪರಿಶೀಲಿತ)"
-                        : "Search Official CIB&RC Web References (Unverified)"}
+                        ? "ಅಧಿಕೃತ ವೆಬ್ ಮೂಲಗಳಿಂದ ನೇರವಾಗಿ ಪರಿಶೀಲಿಸಿ"
+                        : "Verify Directly via Live Official Web Sources"}
                     </span>
                   </button>
 
                   {webLookupResult && (
                     <div className="space-y-2 text-xs">
-                      <div className="px-2 py-1 rounded-lg bg-amber-100 text-amber-950 font-bold text-[10px]">
+                      <div
+                        className={`px-2 py-1 rounded-lg font-bold text-[10px] ${
+                          webLookupResult.auto_saved
+                            ? "bg-emerald-100 text-emerald-950"
+                            : "bg-amber-100 text-amber-950"
+                        }`}
+                      >
                         {lang === "kn" ? webLookupResult.badge_kn : webLookupResult.badge_en}
                       </div>
                       <p className="text-stone-700 leading-relaxed">{webLookupResult.summary_en}</p>
@@ -505,23 +600,6 @@ export function VerifyUseScreen() {
                           ))}
                         </div>
                       )}
-                      <button
-                        type="button"
-                        disabled={stagingSent}
-                        onClick={sendToStagingQueue}
-                        className="w-full py-2 px-3 rounded-xl bg-[#174D35] disabled:opacity-60 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5"
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                        <span>
-                          {stagingSent
-                            ? lang === "kn"
-                              ? "✓ ಆಡಳಿತ ಪರಿಶೀಲನೆಗೆ ಕಳುಹಿಸಲಾಗಿದೆ"
-                              : "✓ Sent to Admin Verification Queue"
-                            : lang === "kn"
-                            ? "ಆಡಳಿತ ಪರಿಶೀಲನೆಗೆ ಕಳುಹಿಸಿ"
-                            : "Send to Admin Verification Queue"}
-                        </span>
-                      </button>
                     </div>
                   )}
                 </div>

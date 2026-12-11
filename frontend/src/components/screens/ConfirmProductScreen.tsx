@@ -1,10 +1,11 @@
 "use client";
 
 import React, { useState } from "react";
-import { AlertTriangle, CheckCircle2, Code2, ShieldAlert } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, Code2, QrCode, ShieldAlert } from "lucide-react";
 import { useApp } from "@/context/AppContext";
 import { StepProgressBar } from "@/components/StepProgressBar";
 import { apiFetch } from "@/lib/api";
+import { TraceabilityResult } from "@/types/krishi";
 
 interface ConfirmResponse {
   confirmed: boolean;
@@ -33,6 +34,8 @@ export function ConfirmProductScreen() {
     setScreen,
     isOffline,
     offlineBundle,
+    traceabilityResult,
+    setTraceabilityResult,
   } = useApp();
 
   const [farmerChecked, setFarmerChecked] = useState(false);
@@ -40,6 +43,11 @@ export function ConfirmProductScreen() {
     scanResult?.rag_candidates?.[0]?.product_id || null
   );
   const [showRawJson, setShowRawJson] = useState(false);
+  const [showTraceability, setShowTraceability] = useState(false);
+  const [qrInput, setQrInput] = useState<string>(
+    scanResult?.extraction?.qr_code_payload || ""
+  );
+  const [traceLoading, setTraceLoading] = useState(false);
   const [confirmFeedback, setConfirmFeedback] = useState<ConfirmResponse | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -86,6 +94,31 @@ export function ConfirmProductScreen() {
       concentration: cand.concentration,
     });
     setConfirmFeedback(null);
+  };
+
+  const runTraceabilityCheck = async (overrideQr?: string) => {
+    const payloadQr = overrideQr !== undefined ? overrideQr : qrInput;
+    if (overrideQr !== undefined) setQrInput(overrideQr);
+    setTraceLoading(true);
+    try {
+      const res = await apiFetch<TraceabilityResult>("/api/traceability/check", {
+        method: "POST",
+        body: JSON.stringify({
+          product_name: ext.product_name,
+          manufacturer: ext.manufacturer,
+          registration_information: ext.registration_information,
+          batch_number: ext.batch_number,
+          manufacturing_date: ext.manufacturing_date,
+          expiry_date: ext.expiry_date,
+          qr_payload: payloadQr || null,
+        }),
+      });
+      setTraceabilityResult(res);
+    } catch {
+      // Ignore quietly offline
+    } finally {
+      setTraceLoading(false);
+    }
   };
 
   const handleConfirm = async () => {
@@ -340,6 +373,110 @@ export function ConfirmProductScreen() {
           </div>
         </div>
 
+        {/* 3-Layer QR & Batch Traceability Prototype */}
+        <div className="rounded-2xl border border-stone-200 bg-[#F7F8F3] p-3.5 space-y-2.5">
+          <button
+            type="button"
+            onClick={() => setShowTraceability((v) => !v)}
+            className="w-full flex items-center justify-between text-xs font-bold text-[#174D35]"
+          >
+            <span className="flex items-center gap-2">
+              <QrCode className="w-4 h-4 text-[#2E9B62]" />
+              {lang === "kn"
+                ? "3-ಹಂತದ QR ಮತ್ತು ಬ್ಯಾಚ್ ಪರಿಶೀಲನೆ (ಪ್ರಾಯೋಗಿಕ)"
+                : "3-Layer QR & Batch Traceability Check (Prototype)"}
+            </span>
+            {showTraceability ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+          </button>
+
+          {showTraceability && (
+            <div className="space-y-2.5 pt-1 border-t border-stone-200/80 text-xs">
+              <p className="text-[11px] text-stone-600">
+                {lang === "kn"
+                  ? "QR ಕೋಡ್ ಅಥವಾ GS1 UID ಸಂಖ್ಯೆಯನ್ನು ಪರಿಶೀಲಿಸಿ. ಗಮನಿಸಿ: ದೇಶವ್ಯಾಪಿ ಸಾರ್ವಜನಿಕ API ಇಲ್ಲದ ಕಾರಣ, ಅಧಿಕೃತ ತಯಾರಕರ ದಾಖಲೆ ಇಲ್ಲದಿದ್ದರೆ 'ಪರಿಶೀಲಿಸಲಾಗಲಿಲ್ಲ' ಎಂದು ತೋರಿಸುತ್ತದೆ ('ನಕಲಿ' ಎಂದಲ್ಲ)."
+                  : "Checks label expiry/batch, QR/GS1 Digital Link fields, and participating [DEMO] manufacturer registry (MATCH / MISMATCH / UNVERIFIED). Never labels missing QR as 'Fake'."}
+              </p>
+
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={qrInput}
+                  onChange={(e) => setQrInput(e.target.value)}
+                  placeholder="Paste QR link / UID (e.g. KK-COR-2026-8841)"
+                  className="flex-1 rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => void runTraceabilityCheck()}
+                  disabled={traceLoading}
+                  className="px-3.5 py-2 rounded-xl bg-[#174D35] text-white font-bold text-xs shrink-0"
+                >
+                  {traceLoading ? "..." : lang === "kn" ? "ಪರಿಶೀಲಿಸಿ" : "Verify QR"}
+                </button>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5 text-[10px]">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void runTraceabilityCheck(
+                      "https://demo-mfg.krishikavach.in/01/08901234560012/10/DEMO-B2026-11/21/KK-COR-2026-8841?exp=2028-07"
+                    )
+                  }
+                  className="px-2 py-1 rounded-lg bg-emerald-100 text-emerald-900 font-bold"
+                >
+                  Test [DEMO] MATCH QR
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void runTraceabilityCheck(
+                      "https://demo-mfg.krishikavach.in/01/08901234560012/10/WRONG-BATCH-99/21/KK-COR-2026-8841?exp=2028-07"
+                    )
+                  }
+                  className="px-2 py-1 rounded-lg bg-red-100 text-red-900 font-bold"
+                >
+                  Test [DEMO] MISMATCH QR
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void runTraceabilityCheck("")}
+                  className="px-2 py-1 rounded-lg bg-amber-100 text-amber-900 font-bold"
+                >
+                  Test No QR (UNVERIFIED)
+                </button>
+              </div>
+
+              {traceabilityResult && (
+                <div
+                  className={`p-3 rounded-xl border space-y-1.5 ${
+                    traceabilityResult.overall_status === "MATCH"
+                      ? "bg-emerald-50 border-emerald-300 text-emerald-950"
+                      : traceabilityResult.overall_status === "MISMATCH"
+                      ? "bg-red-50 border-red-300 text-red-950"
+                      : "bg-amber-50 border-amber-300 text-amber-950"
+                  }`}
+                >
+                  <div className="font-extrabold">
+                    {lang === "kn" ? traceabilityResult.headline_kn : traceabilityResult.headline_en}
+                  </div>
+                  <p className="text-[11px] leading-relaxed">
+                    {lang === "kn" ? traceabilityResult.summary_kn : traceabilityResult.summary_en}
+                  </p>
+                  <div className="space-y-1 pt-1 border-t border-black/10 text-[10px]">
+                    {traceabilityResult.layers.map((layer) => (
+                      <div key={layer.name} className="flex items-center justify-between gap-2">
+                        <span className="font-semibold">{layer.name}</span>
+                        <span className="font-bold">{layer.status}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
         {/* Mandatory Farmer Confirmation Checkbox */}
         <label className="flex items-start gap-3 p-3.5 rounded-2xl bg-[#F7F8F3] border border-stone-300 cursor-pointer">
           <input
@@ -364,9 +501,9 @@ export function ConfirmProductScreen() {
             {confirmFeedback.confirmed && (
               <button
                 onClick={() => setScreen("verify")}
-                className="px-3 py-1.5 rounded-xl bg-amber-800 text-white font-bold"
+                className="px-3 py-1.5 rounded-xl bg-[#174D35] text-white font-bold"
               >
-                {lang === "kn" ? "ಮುಂದುವರಿಯಿರಿ (ಹಸಿರು ಅನುಮತಿ ಇರುವುದಿಲ್ಲ)" : "Proceed to Verification (Will Show Yellow)"}
+                {lang === "kn" ? "ಮುಂದುವರಿಸಿ ಮತ್ತು ಲೈವ್ ವೆಬ್‌ನಲ್ಲಿ ಪರಿಶೀಲಿಸಿ →" : "Continue to Crop & Live Web Verification →"}
               </button>
             )}
           </div>

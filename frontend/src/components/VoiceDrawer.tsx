@@ -1,9 +1,11 @@
 "use client";
 
 import React, { useState } from "react";
-import { CheckCircle2, Mic, MicOff, Volume2, X } from "lucide-react";
+import { CheckCircle2, Mic, MicOff, Square, Volume2, X } from "lucide-react";
 import { useApp } from "@/context/AppContext";
+import { KrishiAvatar } from "@/components/KrishiAvatar";
 import { apiFetch } from "@/lib/api";
+import { AvatarState } from "@/types/krishi";
 
 interface VoiceResult {
   intent: string;
@@ -12,13 +14,19 @@ interface VoiceResult {
   detected_crop: { en: string; kn: string } | null;
   detected_pest: { en: string; kn: string } | null;
   requires_confirmation: boolean;
+  assistant_answer_kn?: string | null;
+  assistant_answer_en?: string | null;
   confirmation_prompt_kn: string;
   confirmation_prompt_en: string;
+  ai_generated?: boolean;
+  uncertain?: boolean;
 }
 
 const QUICK_KANNADA_PHRASES = [
+  "ಈ ಎಲೆಗೆ ಏನಾಗಿದೆ?",
+  "ಮಳೆ ಬರುವಾಗ ಸಿಂಪಡಿಸಬಹುದೇ?",
   "ಟೊಮೆಟೊ ಬೆಳೆಗೆ ಕೊರಾಜನ್ ಸಿಂಪಡಿಸಬಹುದೇ?",
-  "ಹತ್ತಿ ಬೆಳೆಗೆ ಇಮಿಡಾಕ್ಲೋಪ್ರಿಡ್ ಬಳಸಬಹುದೇ?",
+  "15 ಲೀಟರ್ ಟ್ಯಾಂಕ್‌ಗೆ ಎಷ್ಟು ಹಾಕಬೇಕು?",
   "ಕೊಯ್ಲು ಯಾವಾಗ ಮಾಡಬಹುದು?",
 ];
 
@@ -27,20 +35,46 @@ export function VoiceDrawer() {
     voiceOpen,
     setVoiceOpen,
     lang,
+    toggleLang,
     speakText,
+    stopSpeaking,
+    speechTelemetry,
     setSelectedCrop,
     setSelectedPest,
+    confirmedProduct,
     setConfirmedProduct,
+    verificationResult,
+    dosageResult,
+    cropDiagnosis,
     setScreen,
     isOffline,
   } = useApp();
 
   const [listening, setListening] = useState(false);
+  const [thinking, setThinking] = useState(false);
   const [transcript, setTranscript] = useState("");
   const [voiceResult, setVoiceResult] = useState<VoiceResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   if (!voiceOpen) return null;
+
+  const isUncertainResult =
+    Boolean(voiceResult) &&
+    (Boolean(voiceResult?.uncertain) ||
+      (!voiceResult?.detected_product && !voiceResult?.detected_crop && !voiceResult?.assistant_answer_kn) ||
+      voiceResult?.intent === "CHECK_LEAF");
+
+  const avatarState: AvatarState = speechTelemetry.isSpeaking
+    ? "speaking"
+    : listening
+    ? "listening"
+    : thinking
+    ? "thinking"
+    : errorMsg
+    ? "error"
+    : isUncertainResult
+    ? "uncertain"
+    : "idle";
 
   const analyzeTranscript = async (text: string) => {
     setErrorMsg(null);
@@ -53,14 +87,27 @@ export function VoiceDrawer() {
       );
       return;
     }
+    setThinking(true);
     try {
       const res = await apiFetch<VoiceResult>("/api/voice/understand", {
         method: "POST",
-        body: JSON.stringify({ transcript: text, language: lang, confirmed_selection: false }),
+        body: JSON.stringify({
+          transcript: text,
+          language: lang,
+          confirmed_selection: false,
+          context: {
+            confirmed_product: confirmedProduct,
+            verification_result: verificationResult,
+            dosage_result: dosageResult,
+            crop_diagnosis: cropDiagnosis,
+          },
+        }),
       });
       setVoiceResult(res);
+      setThinking(false);
       speakText(lang === "kn" ? res.confirmation_prompt_kn : res.confirmation_prompt_en);
     } catch (err) {
+      setThinking(false);
       setErrorMsg(err instanceof Error ? err.message : "Voice service unavailable.");
     }
   };
@@ -88,6 +135,7 @@ export function VoiceDrawer() {
       recorder.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop());
         setListening(false);
+        setThinking(true);
         const blob = new Blob(chunks, { type: "audio/webm" });
         const fd = new FormData();
         fd.append("audio", blob, "voice.webm");
@@ -99,8 +147,11 @@ export function VoiceDrawer() {
             message_kn?: string;
             message_en?: string;
           }>("/api/voice/stt", { method: "POST", body: fd });
-          if (sttRes.transcript) setTranscript(sttRes.transcript);
-          if (sttRes.understanding) {
+          setThinking(false);
+          if (sttRes.transcript) {
+            setTranscript(sttRes.transcript);
+            await analyzeTranscript(sttRes.transcript);
+          } else if (sttRes.understanding) {
             setVoiceResult(sttRes.understanding);
             speakText(
               lang === "kn"
@@ -111,6 +162,7 @@ export function VoiceDrawer() {
             setErrorMsg((lang === "kn" ? sttRes.message_kn : sttRes.message_en) || "Transcription unavailable.");
           }
         } catch (err) {
+          setThinking(false);
           setErrorMsg(err instanceof Error ? err.message : "Voice upload failed.");
         }
       };
@@ -131,6 +183,7 @@ export function VoiceDrawer() {
 
   const startMic = () => {
     setErrorMsg(null);
+    stopSpeaking();
     if (typeof window === "undefined") return;
     const SpeechRec =
       (window as unknown as { SpeechRecognition?: new () => unknown; webkitSpeechRecognition?: new () => unknown })
@@ -195,6 +248,12 @@ export function VoiceDrawer() {
     setVoiceOpen(false);
     if (voiceResult.intent === "CHECK_HARVEST" || voiceResult.intent === "VIEW_HISTORY") {
       setScreen("history");
+    } else if (voiceResult.intent === "CHECK_LEAF") {
+      setScreen("crop-check");
+    } else if (voiceResult.intent === "ASK_DOSAGE") {
+      setScreen(verificationResult?.decision === "GREEN" ? "dosage" : "verify");
+    } else if (voiceResult.intent === "ASK_SAFETY") {
+      setScreen("protection");
     } else if (voiceResult.intent === "SCAN_BOTTLE") {
       setScreen("scan");
     } else {
@@ -204,70 +263,98 @@ export function VoiceDrawer() {
 
   return (
     <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
-        <div className="flex items-center justify-between">
+      <div className="bg-[#F7F8F3] w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl space-y-4 max-h-[92vh] overflow-y-auto border border-stone-200">
+        {/* Clean Header + Kannada Language Indicator */}
+        <div className="flex items-center justify-between gap-2">
           <div>
-            <h2 className="text-lg font-bold text-[#14532D]">
-              {lang === "kn" ? "ಕನ್ನಡ ಧ್ವನಿ ಸಹಾಯಕ" : "Kannada & English Voice Helper"}
+            <h2 className="text-lg font-extrabold text-[#174D35]">
+              {lang === "kn" ? "ಕೃಷಿಕವಚ ಸಹಾಯಕ" : "KrishiKavach Assistant"}
             </h2>
-            <p className="text-xs text-stone-500">
-              {lang === "kn"
-                ? "ಧ್ವನಿ ಗುರುತಿಸಿದ ನಂತರ ನಿಮ್ಮ ದೃಢೀಕರಣ ಕಡ್ಡಾಯವಾಗಿದೆ."
-                : "Voice suggestions always require your tap confirmation."}
-            </p>
+            <div className="flex items-center gap-1.5 mt-0.5">
+              <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-[#174D35] text-[10px] font-bold">
+                {lang === "kn" ? "ಕನ್ನಡ ಧ್ವನಿ" : "English Voice"}
+              </span>
+              <button
+                type="button"
+                onClick={toggleLang}
+                className="text-[10px] font-bold text-[#2E9B62] underline"
+              >
+                {lang === "kn" ? "Switch to English" : "ಕನ್ನಡಕ್ಕೆ ಬದಲಾಯಿಸಿ"}
+              </button>
+            </div>
           </div>
           <button
-            onClick={() => setVoiceOpen(false)}
-            className="w-9 h-9 rounded-full bg-stone-100 flex items-center justify-center text-stone-700"
+            onClick={() => {
+              stopSpeaking();
+              setVoiceOpen(false);
+            }}
+            className="w-9 h-9 rounded-full bg-white border border-stone-200 flex items-center justify-center text-stone-700"
             aria-label="Close voice assistant"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Large Microphone Button */}
-        <div className="flex flex-col items-center py-3">
-          <button
-            onClick={startMic}
-            className={`w-20 h-20 rounded-full flex items-center justify-center shadow-md transition-transform active:scale-95 ${listening
-              ? "bg-red-600 text-white animate-pulse"
-              : "bg-[#14532D] hover:bg-[#0f3f22] text-white"
+        {/* Central Animated Male Avatar + Mic Controls */}
+        <div className="bg-white rounded-3xl border border-stone-200 p-4 flex flex-col items-center gap-3 shadow-xs">
+          <KrishiAvatar
+            state={avatarState}
+            viseme={speechTelemetry.viseme}
+            jawOpen={speechTelemetry.jawOpen}
+            lipSyncMode={speechTelemetry.lipSyncMode}
+            activeWord={speechTelemetry.activeWord}
+            lang={lang}
+          />
+
+          <div className="flex items-center gap-3 pt-1">
+            <button
+              onClick={startMic}
+              className={`w-16 h-16 rounded-full flex items-center justify-center shadow-md transition-transform active:scale-95 ${
+                listening
+                  ? "bg-red-600 text-white animate-pulse"
+                  : "bg-[#174D35] hover:bg-[#113b28] text-white"
               }`}
-          >
-            {listening ? <MicOff className="w-9 h-9" /> : <Mic className="w-9 h-9" />}
-          </button>
-          <span className="mt-2 text-sm font-semibold text-stone-700">
-            {listening
-              ? lang === "kn"
-                ? "ಕೇಳಿಸಿಕೊಳ್ಳುತ್ತಿದೆ... ಮಾತನಾಡಿ"
-                : "Listening... Speak now"
-              : lang === "kn"
-                ? "ಮಾತನಾಡಲು ಮೈಕ್ ಒತ್ತಿ"
-                : "Tap mic to speak"}
-          </span>
+              aria-label={listening ? "Stop listening" : "Speak in Kannada"}
+            >
+              {listening ? <MicOff className="w-7 h-7" /> : <Mic className="w-7 h-7" />}
+            </button>
+
+            {speechTelemetry.isSpeaking && (
+              <button
+                type="button"
+                onClick={stopSpeaking}
+                className="px-3.5 py-2.5 rounded-2xl bg-stone-100 hover:bg-stone-200 border border-stone-300 text-xs font-bold text-stone-800 inline-flex items-center gap-1.5"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                {lang === "kn" ? "ನಿಲ್ಲಿಸಿ" : "Stop Audio"}
+              </button>
+            )}
+          </div>
         </div>
 
-        {/* Manual / Fallback Text Input */}
-        <div className="space-y-2">
-          <label className="block text-xs font-semibold text-stone-600">
-            {lang === "kn" ? "ಅಥವಾ ಇಲ್ಲಿ ಟೈಪ್ ಮಾಡಿ / ಉದಾಹರಣೆ ಒತ್ತಿ:" : "Or type / tap a Kannada sample phrase:"}
-          </label>
+        {/* Conversation Area + Tap Fallbacks */}
+        <div className="bg-white rounded-3xl border border-stone-200 p-3.5 space-y-2.5">
           <div className="flex gap-2">
             <input
               type="text"
               value={transcript}
               onChange={(e) => setTranscript(e.target.value)}
-              placeholder={lang === "kn" ? "ಉದಾ: ಟೊಮೆಟೊ ಬೆಳೆಗೆ ಕೊರಾಜನ್..." : "e.g. Coragen for Tomato..."}
-              className="flex-1 rounded-xl border border-stone-300 px-3 py-2.5 text-sm"
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && transcript.trim()) {
+                  analyzeTranscript(transcript);
+                }
+              }}
+              placeholder={lang === "kn" ? "ಯಾವುದೇ ಕೃಷಿ ಪ್ರಶ್ನೆ ಕೇಳಿ..." : "Ask any farming or pesticide question..."}
+              className="flex-1 rounded-xl border border-stone-300 px-3 py-2.5 text-sm bg-[#F7F8F3]"
             />
             <button
               onClick={() => analyzeTranscript(transcript)}
-              className="px-4 py-2.5 rounded-xl bg-[#14532D] text-white text-sm font-semibold"
+              className="px-4 py-2.5 rounded-xl bg-[#174D35] text-white text-sm font-bold"
             >
-              {lang === "kn" ? "ತಿಳಿ" : "Go"}
+              {lang === "kn" ? "ಕೇಳಿ" : "Ask"}
             </button>
           </div>
-          <div className="flex flex-wrap gap-1.5 pt-1">
+          <div className="flex flex-wrap gap-1.5">
             {QUICK_KANNADA_PHRASES.map((phrase) => (
               <button
                 key={phrase}
@@ -275,7 +362,7 @@ export function VoiceDrawer() {
                   setTranscript(phrase);
                   analyzeTranscript(phrase);
                 }}
-                className="text-xs px-2.5 py-1.5 rounded-lg bg-stone-100 hover:bg-emerald-50 text-stone-800 border border-stone-200 text-left"
+                className="text-xs px-2.5 py-1.5 rounded-xl bg-[#F7F8F3] hover:bg-emerald-50 text-stone-800 border border-stone-200 text-left font-medium"
               >
                 {phrase}
               </button>
@@ -284,31 +371,32 @@ export function VoiceDrawer() {
         </div>
 
         {errorMsg && (
-          <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+          <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 font-medium">
             {errorMsg}
           </div>
         )}
 
-        {/* Explicit Confirmation Card */}
+        {/* Spoken & Text Response + Explicit Confirmation Card */}
         {voiceResult && (
-          <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-3">
+          <div className="p-4 rounded-3xl bg-white border-2 border-[#2E9B62]/40 space-y-3 shadow-xs">
             <div className="flex items-start justify-between gap-2">
-              <p className="text-sm font-semibold text-emerald-950">
+              <p className="text-sm font-bold text-[#174D35] leading-relaxed">
                 {lang === "kn" ? voiceResult.confirmation_prompt_kn : voiceResult.confirmation_prompt_en}
               </p>
               <button
                 onClick={() =>
                   speakText(lang === "kn" ? voiceResult.confirmation_prompt_kn : voiceResult.confirmation_prompt_en)
                 }
-                className="p-2 rounded-lg bg-white border border-emerald-200 text-[#14532D] shrink-0"
-                aria-label="Read aloud"
+                className="p-2 rounded-xl bg-emerald-50 border border-emerald-200 text-[#174D35] shrink-0"
+                aria-label="Replay audio"
+                title={lang === "kn" ? "ಮತ್ತೆ ಕೇಳಿ" : "Replay audio"}
               >
                 <Volume2 className="w-4 h-4" />
               </button>
             </div>
 
             {(voiceResult.detected_product || voiceResult.detected_crop || voiceResult.detected_pest) && (
-              <div className="text-xs space-y-1 text-stone-700 bg-white p-2.5 rounded-xl border border-emerald-100">
+              <div className="text-xs space-y-1 text-stone-700 bg-[#F7F8F3] p-2.5 rounded-2xl border border-stone-200">
                 {voiceResult.detected_product && (
                   <div>
                     <strong>{lang === "kn" ? "ಔಷಧಿ:" : "Product:"}</strong> {voiceResult.detected_product}
@@ -321,25 +409,48 @@ export function VoiceDrawer() {
                 )}
                 {voiceResult.detected_pest && (
                   <div>
-                    <strong>{lang === "kn" ? "ಕೀಟ:" : "Pest:"}</strong> {voiceResult.detected_pest.kn} ({voiceResult.detected_pest.en})
+                    <strong>{lang === "kn" ? "ಕೀಟ/ರೋಗ:" : "Target:"}</strong> {voiceResult.detected_pest.kn} ({voiceResult.detected_pest.en})
                   </div>
                 )}
               </div>
             )}
 
             <div className="flex gap-2">
+              {voiceResult.intent === "GENERAL_AI_QA" ? (
+                <button
+                  onClick={() => {
+                    stopSpeaking();
+                    setVoiceOpen(false);
+                    setScreen("scan");
+                  }}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-2xl bg-[#174D35] text-white text-sm font-bold"
+                >
+                  <CheckCircle2 className="w-4 h-4 text-[#6EE7B7]" />
+                  {lang === "kn" ? "ಬಾಟಲಿ ಸ್ಕ್ಯಾನ್ ಮಾಡಿ →" : "Scan Pesticide Bottle →"}
+                </button>
+              ) : (
+                <button
+                  onClick={confirmAndApply}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-2xl bg-[#174D35] text-white text-sm font-bold"
+                >
+                  <CheckCircle2 className="w-4 h-4 text-[#6EE7B7]" />
+                  {voiceResult.intent === "CHECK_LEAF"
+                    ? lang === "kn"
+                      ? "ಎಲೆ ಫೋಟೋ ಕಳುಹಿಸಿ →"
+                      : "Upload Leaf Photo →"
+                    : lang === "kn"
+                    ? "ಸರಿ — ಮುಂದುವರಿಯಿರಿ"
+                    : "Confirm & Continue"}
+                </button>
+              )}
               <button
-                onClick={confirmAndApply}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-[#14532D] text-white text-sm font-semibold"
+                onClick={() => {
+                  stopSpeaking();
+                  setVoiceResult(null);
+                }}
+                className="px-3 py-2.5 rounded-2xl bg-stone-100 border border-stone-300 text-sm font-semibold text-stone-700"
               >
-                <CheckCircle2 className="w-4 h-4" />
-                {lang === "kn" ? "ಸರಿ — ಮುಂದುವರಿಯಿರಿ" : "Confirm & Continue"}
-              </button>
-              <button
-                onClick={() => setVoiceResult(null)}
-                className="px-3 py-2.5 rounded-xl bg-white border border-stone-300 text-sm font-semibold text-stone-700"
-              >
-                {lang === "kn" ? "ರದ್ದು" : "Cancel"}
+                {lang === "kn" ? "ರದ್ದು" : "Clear"}
               </button>
             </div>
           </div>

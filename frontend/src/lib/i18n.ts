@@ -48,6 +48,8 @@ export const COMMON_CROPS = [
   { en: "Potato", kn: "ಆಲೂಗಡ್ಡೆ" },
   { en: "Banana", kn: "ಬಾಳೆ" },
   { en: "Chilli", kn: "ಮೆಣಸಿನಕಾಯಿ" },
+  { en: "Cucumber", kn: "ಸೌತೆಕಾಯಿ" },
+  { en: "Peach", kn: "ಪೀಚ್" },
 ];
 
 export const COMMON_PESTS = [
@@ -57,4 +59,9 @@ export const COMMON_PESTS = [
   { en: "Brown Planthopper (Flowering Stage)", kn: "ಕಂದು ಜಿಗಿಹುಳು (ಹೂವು ಬಿಡುವ ಹಂತ)" },
   { en: "Early Blight", kn: "ಆರಂಭಿಕ ಅಂಗಮಾರಿ ರೋಗ" },
   { en: "Late Blight", kn: "ತಡವಾದ ಅಂಗಮಾರಿ ರೋಗ" },
+  { en: "Cercospora Leaf Spot", kn: "ಸರ್ಕೋಸ್ಪೋರಾ ಎಲೆ ಚುಕ್ಕೆ ರೋಗ" },
+  { en: "Downy Mildew", kn: "ಬೂಜು ತುಪ್ಪಟ ರೋಗ (ಡೌನಿ ಮಿಲ್ಡ್ಯೂ)" },
+  { en: "Black Sigatoka", kn: "ಕಪ್ಪು ಸಿಗಟೋಕಾ ಎಲೆ ಚುಕ್ಕೆ" },
+  { en: "Peach Leaf Curl", kn: "ಪೀಚ್ ಎಲೆ ಸುರುಳಿ ರೋಗ" },
+  { en: "Septoria leaf spot", kn: "ಸೆಪ್ಟೋರಿಯಾ ಎಲೆ ಚುಕ್ಕೆ" },
 ];

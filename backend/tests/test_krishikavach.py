@@ -588,3 +588,296 @@ def test_admin_pdf_ingest_and_commit(isolated_db):
     assert ver.json()["decision"] == "GREEN"
     assert ver.json()["matched_approved_use"]["dosage_value"] == 0.4
     assert ver.json()["matched_approved_use"]["dosage_unit"] == "g/L"
+
+
+def test_crop_disease_assist_and_target_mismatch_guard(isolated_db):
+    client = TestClient(app)
+
+    # 1. Chilli Cercospora Leaf Spot demo check
+    diag = client.post("/api/crop-diagnose", data={"sample_key": "chilli_cercospora", "crop_hint": "Chilli"})
+    assert diag.status_code == 200
+    d = diag.json()
+    assert d["status"] == "CANDIDATES_FOUND"
+    assert d["is_assistive_only"] is True
+    assert d["candidates"][0]["canonical_pest_match"] == "Cercospora Leaf Spot"
+    assert len(d["confirmation_questions"]) >= 2
+
+    # 2. Fungal Cercospora + Insecticide Coragen triggers target-mismatch warning
+    mismatch = client.post(
+        "/api/crop-compatibility-check",
+        json={
+            "target_category": "Fungal",
+            "active_ingredients": ["Chlorantraniliprole"],
+            "product_name": "Coragen (Chlorantraniliprole 18.5% SC)",
+        },
+    )
+    assert mismatch.status_code == 200
+    assert mismatch.json()["has_mismatch"] is True
+
+    # 3. Fungal Cercospora + Mancozeb 75% WP verifies GREEN for Chilli
+    ver = client.post(
+        "/api/verify-use",
+        json={
+            "product_id": "demo-prod-mancozeb",
+            "product_name": "Mancozeb 75% WP",
+            "formulation": "75% WP",
+            "crop": "Chilli",
+            "pest": "Cercospora Leaf Spot",
+            "farmer_confirmed_product": True,
+        },
+    )
+    assert ver.status_code == 200
+    assert ver.json()["decision"] == "GREEN"
+    assert ver.json()["matched_approved_use"]["phi_days"] == 7
+
+    # 4. Unclear leaf must say UNABLE_TO_IDENTIFY instead of guessing
+    unclear = client.post("/api/crop-diagnose", data={"sample_key": "unclear_leaf"})
+    assert unclear.status_code == 200
+    assert unclear.json()["status"] == "UNABLE_TO_IDENTIFY"
+    assert unclear.json()["candidates"] == []
+
+    # 5. Real multipart image upload to /api/crop-diagnose (regression check)
+    leaf_img = (Path(__file__).resolve().parent.parent.parent / "demo_images" / "leaf_1_chilli_cercospora.png").read_bytes()
+    upload_res = client.post(
+        "/api/crop-diagnose",
+        data={"crop_hint": "Chilli"},
+        files={"image": ("leaf_1_chilli_cercospora.png", io.BytesIO(leaf_img), "image/png")},
+    )
+    assert upload_res.status_code == 200
+    assert upload_res.json()["status"] == "CANDIDATES_FOUND"
+
+
+def test_qr_batch_traceability_three_layers(isolated_db):
+    client = TestClient(app)
+
+    # MATCH against [DEMO] participating manufacturer GS1 QR (and never claim genuine liquid)
+    match_res = client.post(
+        "/api/traceability/check",
+        json={
+            "product_name": "Chlorantraniliprole 18.5% SC",
+            "manufacturer": "Demo Agro Sciences Pvt Ltd",
+            "registration_information": "CIR-DEMO-61204/2009",
+            "batch_number": "DEMO-B2026-11",
+            "expiry_date": "2028-07-31",
+            "qr_payload": "https://demo-mfg.krishikavach.in/01/08901234560012/10/DEMO-B2026-11/21/KK-COR-2026-8841?exp=2028-07",
+        },
+    )
+    assert match_res.status_code == 200
+    assert match_res.json()["overall_status"] == "MATCH"
+    assert match_res.json()["claims_genuine_liquid"] is False
+
+    # MISMATCH on batch conflict & expired bottle
+    mismatch_res = client.post(
+        "/api/traceability/check",
+        json={
+            "product_name": "Chlorantraniliprole 18.5% SC",
+            "registration_information": "CIR-DEMO-61204/2009",
+            "batch_number": "DEMO-B2026-11",
+            "expiry_date": "2024-01",
+            "qr_payload": "https://demo-mfg.krishikavach.in/01/08901234560012/10/WRONG-BATCH/21/KK-COR-2026-8841?exp=2028-07",
+        },
+    )
+    assert mismatch_res.status_code == 200
+    assert mismatch_res.json()["overall_status"] == "MISMATCH"
+    assert mismatch_res.json()["is_expired"] is True
+
+    # UNVERIFIED when QR is missing (must NOT mark bottle 'Fake')
+    unverified_res = client.post(
+        "/api/traceability/check",
+        json={
+            "product_name": "Some Local Bottle",
+            "registration_information": "CIR-9999",
+            "batch_number": "B123",
+            "expiry_date": "2028-09",
+            "qr_payload": None,
+        },
+    )
+    assert unverified_res.status_code == 200
+    assert unverified_res.json()["overall_status"] == "UNVERIFIED"
+
+
+def test_context_aware_kannada_voice_and_rd_info(isolated_db):
+    client = TestClient(app)
+
+    # Dosage question without GREEN verification -> refuses to guess
+    no_dose = client.post(
+        "/api/voice/understand",
+        json={"transcript": "15 ಲೀಟರ್ ಟ್ಯಾಂಕ್‌ಗೆ ಎಷ್ಟು ಹಾಕಬೇಕು?", "language": "kn", "context": {}},
+    )
+    assert no_dose.status_code == 200
+    assert no_dose.json()["intent"] == "ASK_DOSAGE"
+    assert "ಹಸಿರು" in no_dose.json()["assistant_answer_kn"]
+
+    # Dosage question WITH verified dosage calculation -> reads exact verified number
+    with_dose = client.post(
+        "/api/voice/understand",
+        json={
+            "transcript": "15 ಲೀಟರ್ ಟ್ಯಾಂಕ್‌ಗೆ ಎಷ್ಟು ಹಾಕಬೇಕು?",
+            "language": "kn",
+            "context": {
+                "dosage_result": {
+                    "allowed": True,
+                    "tank_capacity_l": 15,
+                    "final_quantity": 4.5,
+                    "final_unit": "ml",
+                    "verified_dosage_value": 0.3,
+                    "verified_dosage_unit": "ml/L",
+                }
+            },
+        },
+    )
+    assert with_dose.status_code == 200
+    assert "4.5 ml" in with_dose.json()["assistant_answer_kn"]
+
+    rd = client.get("/api/rd-validation-info")
+    assert rd.status_code == 200
+    assert any("Chilli" in c for c in rd.json()["disease_benchmarks"]["prototype_crops"])
+
+    # Multi-plant crop diagnosis fixtures (Paddy, Cotton) + open custom crop_hint
+    paddy = client.post("/api/crop-diagnose", data={"sample_key": "paddy_blast"})
+    assert paddy.status_code == 200
+    assert paddy.json()["status"] == "CANDIDATES_FOUND"
+    assert paddy.json()["crop_guess"] == "Paddy"
+
+    cotton = client.post("/api/crop-diagnose", data={"sample_key": "cotton_aphids"})
+    assert cotton.status_code == 200
+    assert cotton.json()["crop_guess"] == "Cotton"
+
+    # Expanded library products confirm & verify GREEN cleanly for multi-crop leaf checks
+    for prod_name, form, crop, pest in [
+        ("BLITOX 50", "50% WP", "Banana", "Black Sigatoka"),
+        ("BLITOX 50", "50% WP", "Peach", "Peach Leaf Curl"),
+        ("BLITOX 50", "50% WP", "Cucumber", "Downy Mildew"),
+        ("RIDOMIL GOLD", "4% + 64% WP", "Potato", "Late Blight"),
+        ("SAAF", "12% + 63% WP", "Chilli", "Cercospora Leaf Spot"),
+        ("ACTARA", "25% WG", "Paddy", "Brown Planthopper"),
+    ]:
+        conf = client.post(
+            "/api/confirm-product",
+            json={"product_name": prod_name, "formulation": form, "farmer_confirmed": True},
+        )
+        assert conf.status_code == 200
+        assert conf.json()["match_status"] == "EXACT_MATCH"
+        v = client.post(
+            "/api/verify-use",
+            json={
+                "product_id": conf.json()["matched_product_id"],
+                "product_name": prod_name,
+                "formulation": form,
+                "crop": crop,
+                "pest": pest,
+                "farmer_confirmed_product": True,
+            },
+        )
+        assert v.status_code == 200
+        assert v.json()["decision"] == "GREEN"
+
+
+def test_direct_web_verify_no_admin_needed(isolated_db, monkeypatch):
+    client = TestClient(app)
+
+    # Case 1: Incomplete web evidence stays YELLOW (never fabricates dosage/PHI)
+    async def mock_incomplete(*args, **kwargs):
+        return {
+            "can_auto_verify": False,
+            "status": "UNCERTAIN",
+            "summary_en": "Dosage not explicitly verified in search snippets.",
+            "sources": [{"title": "CIB&RC Portal", "url": "https://ppqs.gov.in"}],
+        }
+
+    monkeypatch.setattr("app.main.web_extract_structured_evidence", mock_incomplete)
+    r1 = client.post(
+        "/api/web-verify-direct",
+        json={
+            "product_name": "NicheBioSpray",
+            "formulation": "10% EC",
+            "crop": "Cardamom",
+            "pest": "Thrips",
+            "farmer_confirmed_product": True,
+        },
+    )
+    assert r1.status_code == 200
+    assert r1.json()["auto_saved"] is False
+    assert r1.json()["verification"]["decision"] == "YELLOW"
+
+    # Case 2: Grounded official web evidence with explicit dosage + PHI + source URL unlocks GREEN directly without Admin
+    async def mock_complete(*args, **kwargs):
+        return {
+            "can_auto_verify": True,
+            "status": "SUPPORTED",
+            "summary_en": "Verified Azoxystrobin 23% SC use on Grapes Downy Mildew.",
+            "sources": [{"title": "CIB&RC Major Uses PDF", "url": "https://ppqs.gov.in/divisions/cib-rc/major-uses-of-pesticides"}],
+            "parsed": {
+                "status": "SUPPORTED",
+                "canonical_product_name": "Azoxystrobin 23% SC",
+                "active_ingredients": ["Azoxystrobin"],
+                "toxicity_band": "Green",
+                "dosage_value": 1.0,
+                "dosage_unit": "ml/L",
+                "phi_days": 7,
+                "application_conditions_en": "Spray evenly on grape canopy.",
+                "application_conditions_kn": "ದ್ರಾಕ್ಷಿ ಎಲೆಗಳಿಗೆ ಸಮವಾಗಿ ಸಿಂಪಡಿಸಿ.",
+                "ppe": ["Gloves", "Mask"],
+                "precautions": ["Avoid water contamination"],
+                "first_aid": ["Wash with clean water"],
+            },
+        }
+
+    monkeypatch.setattr("app.main.web_extract_structured_evidence", mock_complete)
+    r2 = client.post(
+        "/api/web-verify-direct",
+        json={
+            "product_name": "Amistar",
+            "formulation": "23% SC",
+            "crop": "Grapes",
+            "pest": "Downy Mildew",
+            "farmer_confirmed_product": True,
+        },
+    )
+    assert r2.status_code == 200
+    assert r2.json()["auto_saved"] is True
+    assert r2.json()["verification"]["decision"] == "GREEN"
+    assert r2.json()["verification"]["matched_approved_use"]["dosage_value"] == 1.0
+    assert r2.json()["verification"]["supporting_source"]["document_url"].startswith("https://ppqs.gov.in")
+
+
+def test_male_avatar_visemes_and_leaf_voice_dialogue(isolated_db):
+    from app.voice_service import EDGE_VOICES, word_to_visemes
+
+    assert EDGE_VOICES["kn"] == "kn-IN-GaganNeural"
+    assert EDGE_VOICES["en"] == "en-IN-PrabhatNeural"
+
+    vis = word_to_visemes("ನಮಸ್ಕಾರ")
+    assert "MBP" in vis and "AA" in vis
+
+    client = TestClient(app)
+    res = client.post(
+        "/api/voice/understand",
+        json={"transcript": "ಈ ಎಲೆಗೆ ಏನಾಗಿದೆ?", "language": "kn", "context": {}},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["intent"] == "CHECK_LEAF"
+    assert "ಫೋಟೋ ಕಳುಹಿಸಿ" in body["confirmation_prompt_kn"]
+
+
+def test_open_ended_ai_voice_question_answers_in_kannada(isolated_db, monkeypatch):
+    async def mock_groq_qa(*args, **kwargs):
+        return {
+            "answer_kn": "ಮಳೆ ಬರುವ ಮುನ್ನ ಅಥವಾ ಮಳೆಯಲ್ಲಿ ಔಷಧಿ ಸಿಂಪಡಿಸಬೇಡಿ, ಏಕೆಂದರೆ ಔಷಧಿ ತೊಳೆದು ಹೋಗುತ್ತದೆ.",
+            "answer_en": "Do not spray right before or during rain because the spray will wash off.",
+            "suggested_intent": "GENERAL_AI_QA",
+            "uncertain": False,
+        }
+
+    monkeypatch.setattr("app.ai_engine._call_groq_json", mock_groq_qa)
+    client = TestClient(app)
+    res = client.post(
+        "/api/voice/understand",
+        json={"transcript": "ಮಳೆ ಬರುವಾಗ ಸಿಂಪಡಿಸಬಹುದೇ?", "language": "kn", "context": {}},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["ai_generated"] is True
+    assert body["intent"] == "GENERAL_AI_QA"
+    assert "ಮಳೆ" in body["confirmation_prompt_kn"]

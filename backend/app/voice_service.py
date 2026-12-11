@@ -1,7 +1,8 @@
-"""Free Kannada & English Voice Service (edge-tts + Groq Whisper + Web Speech fallback).
+"""Kannada & English Voice Service (edge-tts male voices + WordBoundary visemes + Groq Whisper).
 
-- Text-to-Speech: edge-tts ('kn-IN-SapnaNeural' for Kannada, 'en-IN-NeerjaNeural' for English)
-  requiring zero API keys, falling back cleanly to browser Web Speech if offline.
+- Text-to-Speech: edge-tts ('kn-IN-GaganNeural' for Kannada male assistant,
+  'en-IN-PrabhatNeural' for Indian English male assistant) with WordBoundary
+  timestamps mapped into phoneme/viseme cues for accurate lip-sync.
 - Speech-to-Text: Groq Whisper ('whisper-large-v3-turbo') using the configured AI_API_KEY
   when audio is uploaded from browsers without Web Speech Recognition.
 """
@@ -16,13 +17,45 @@ from .config import get_settings
 
 
 EDGE_VOICES = {
-    "kn": "kn-IN-SapnaNeural",
-    "en": "en-IN-NeerjaNeural",
+    "kn": "kn-IN-GaganNeural",
+    "en": "en-IN-PrabhatNeural",
 }
+
+_KN_BILABIALS = set("ಪಫಬಭಮ")
+_KN_OPEN_AA = set("ಅಆಾ")
+_KN_SPREAD_EE = set("ಇಈಎಏಐಿೀೆೇೈ")
+_KN_ROUND_OO = set("ಉಊಒಓಔುೂೊೋೌ")
+
+
+def word_to_visemes(word: str) -> list[str]:
+    """Map a Kannada or English word into compact mouth viseme codes: MBP, AA, EE, OO, CON."""
+    visemes: list[str] = []
+    clean = (word or "").strip()
+    if not clean:
+        return ["REST"]
+
+    for ch in clean:
+        low = ch.lower()
+        if ch in _KN_BILABIALS or low in {"m", "b", "p"}:
+            code = "MBP"
+        elif ch in _KN_OPEN_AA or low == "a":
+            code = "AA"
+        elif ch in _KN_SPREAD_EE or low in {"e", "i", "y"}:
+            code = "EE"
+        elif ch in _KN_ROUND_OO or low in {"o", "u", "w"}:
+            code = "OO"
+        elif ch.isalpha() or ("\u0c80" <= ch <= "\u0cff"):
+            code = "CON"
+        else:
+            continue
+        if not visemes or visemes[-1] != code:
+            visemes.append(code)
+
+    return visemes[:6] if visemes else ["CON"]
 
 
 async def synthesize_speech(text: str, language: str = "kn") -> dict:
-    """Generate Kannada/English MP3 audio via edge-tts, or return browser fallback instruction."""
+    """Generate Kannada/English MP3 audio via edge-tts + WordBoundary viseme timings."""
     s = get_settings()
     lang_code = "kn" if language == "kn" else "en"
 
@@ -31,11 +64,26 @@ async def synthesize_speech(text: str, language: str = "kn") -> dict:
             import edge_tts
 
             voice = EDGE_VOICES[lang_code]
-            communicate = edge_tts.Communicate(text, voice)
+            communicate = edge_tts.Communicate(text, voice, boundary="WordBoundary")
             audio_chunks = bytearray()
+            word_timings: list[dict] = []
+
             async for chunk in communicate.stream():
-                if chunk.get("type") == "audio" and chunk.get("data"):
+                ctype = chunk.get("type")
+                if ctype == "audio" and chunk.get("data"):
                     audio_chunks.extend(chunk["data"])
+                elif ctype == "WordBoundary":
+                    offset_ms = round(float(chunk.get("offset", 0)) / 10_000.0, 1)
+                    duration_ms = round(float(chunk.get("duration", 0)) / 10_000.0, 1)
+                    word_text = str(chunk.get("text") or "")
+                    word_timings.append(
+                        {
+                            "text": word_text,
+                            "offset_ms": offset_ms,
+                            "duration_ms": duration_ms,
+                            "visemes": word_to_visemes(word_text),
+                        }
+                    )
 
             if audio_chunks:
                 return {
@@ -44,6 +92,8 @@ async def synthesize_speech(text: str, language: str = "kn") -> dict:
                     "language": lang_code,
                     "text": text,
                     "mode": "edge_tts_mp3",
+                    "lip_sync_mode": "word_timestamp_viseme" if word_timings else "audio_amplitude_fallback",
+                    "word_timings": word_timings,
                     "audio_base64": base64.b64encode(bytes(audio_chunks)).decode("ascii"),
                     "mime_type": "audio/mpeg",
                     "locale": "kn-IN" if lang_code == "kn" else "en-IN",
@@ -56,6 +106,8 @@ async def synthesize_speech(text: str, language: str = "kn") -> dict:
         "language": lang_code,
         "text": text,
         "mode": "browser_web_speech_fallback",
+        "lip_sync_mode": "estimated_speech_fallback",
+        "word_timings": [],
         "audio_base64": None,
         "mime_type": None,
         "locale": "kn-IN" if lang_code == "kn" else "en-IN",

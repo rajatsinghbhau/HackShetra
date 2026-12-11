@@ -24,11 +24,18 @@ from .ai_engine import (
     ai_parse_free_text_query,
     get_spray_weather_advisory,
     run_label_scan,
+    understand_and_answer_farmer_utterance,
     understand_farmer_utterance,
     validate_uploaded_image,
+    web_extract_structured_evidence,
     web_lookup_unverified_reference,
 )
 from .config import get_settings
+from .crop_disease_service import (
+    BENCHMARK_METADATA,
+    analyze_crop_problem,
+    evaluate_target_class_mismatch,
+)
 from .database import backup_database, get_db, init_db
 from .dosage_calculator import calculate_verified_dosage
 from .ingest_service import (
@@ -48,6 +55,8 @@ from .models import (
     ConfirmProductResponse,
     SprayRecordCreateRequest,
     StagingQueueCreateRequest,
+    TargetCompatibilityCheckRequest,
+    TraceabilityCheckRequest,
     VerificationDecision,
     VerifyUseRequest,
     VoiceTTSRequest,
@@ -61,6 +70,7 @@ from .spray_service import (
     get_spray_passport,
     list_spray_records,
 )
+from .traceability_service import REGULATORY_CONTEXT, verify_bottle_traceability
 from .verification_engine import (
     check_duplicate_active_ingredient,
     find_product_candidates,
@@ -636,12 +646,13 @@ def get_spray_passport_route(record_id: str):
 
 
 @app.post("/api/voice/understand", tags=["Voice"])
-def voice_understand(request: Request, req: VoiceUnderstandRequest):
+async def voice_understand(request: Request, req: VoiceUnderstandRequest):
     check_rate_limit(request)
-    return understand_farmer_utterance(
+    return await understand_and_answer_farmer_utterance(
         transcript=req.transcript,
         language=req.language,
         confirmed=req.confirmed_selection,
+        context=req.context,
     )
 
 
@@ -672,7 +683,7 @@ async def voice_stt(
             "message_en": "Could not transcribe audio. Please use tap buttons or type your query.",
             "message_kn": "ಧ್ವನಿಯನ್ನು ಪಠ್ಯಕ್ಕೆ ಪರಿವರ್ತಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಬಟನ್‌ಗಳು ಅಥವಾ ಟೈಪಿಂಗ್ ಬಳಸಿ.",
         }
-    understanding = understand_farmer_utterance(
+    understanding = await understand_and_answer_farmer_utterance(
         transcript=stt["transcript"],
         language="kn" if language == "kn" else "en",
         confirmed=False,
@@ -873,6 +884,188 @@ async def web_lookup(request: Request, req: WebLookupRequest):
     )
 
 
+@app.post("/api/web-verify-direct", tags=["Verification"])
+async def web_verify_direct(request: Request, req: VerifyUseRequest):
+    """Verify an unknown or niche crop/pesticide directly against official live web sources (no Admin queue required)."""
+    check_rate_limit(request)
+    if not req.farmer_confirmed_product:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Farmer confirmation of product and formulation is required first.",
+        )
+
+    with get_db() as conn:
+        initial = verify_pesticide_use(conn, req)
+        if initial.decision in (VerificationDecision.GREEN, VerificationDecision.RED):
+            return {
+                "verification": initial.model_dump(),
+                "web_evidence": None,
+                "auto_saved": False,
+                "resolved_product_id": (initial.matched_product or {}).get("id") or req.product_id,
+            }
+
+    evidence = await web_extract_structured_evidence(
+        product_name=req.product_name,
+        formulation=req.formulation,
+        crop=req.crop,
+        pest=req.pest,
+    )
+
+    if not evidence.get("can_auto_verify"):
+        return {
+            "verification": initial.model_dump(),
+            "web_evidence": {
+                "summary_en": evidence.get("summary_en"),
+                "sources": evidence.get("sources", []),
+                "status": evidence.get("status", "UNCERTAIN"),
+            },
+            "auto_saved": False,
+            "resolved_product_id": req.product_id,
+        }
+
+    parsed = evidence["parsed"]
+    top_src = (evidence.get("sources") or [{}])[0]
+    today_iso = datetime.now(timezone.utc).date().isoformat()
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    with get_db() as conn:
+        source_id = f"src-web-{uuid.uuid4().hex[:8]}"
+        conn.execute(
+            """
+            INSERT INTO sources
+            (id, publisher, document_title, document_url, publication_date, checked_at, document_version)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                source_id,
+                f"Live Official Web Reference ({(top_src.get('title') or 'Web Source')[:60]})",
+                top_src.get("title") or f"Web Reference: {req.product_name} on {req.crop}",
+                top_src.get("url") or "https://ppqs.gov.in/divisions/cib-rc/major-uses-of-pesticides",
+                today_iso,
+                today_iso,
+                "WEB-GROUNDED",
+            ),
+        )
+
+        # Reuse matched DB product if only the crop/pest was missing; otherwise insert a new source-cited product
+        product_id = (initial.matched_product or {}).get("id") or req.product_id
+        if not product_id:
+            existing = find_product_candidates(conn, req.product_name)
+            exact = [c for c in existing if c["formulation"].strip().lower() == req.formulation.strip().lower()]
+            if exact:
+                product_id = exact[0]["id"]
+
+        if not product_id:
+            product_id = f"prod-web-{uuid.uuid4().hex[:8]}"
+            canonical_name = (parsed.get("canonical_product_name") or req.product_name).strip()
+            actives = parsed.get("active_ingredients") or ([req.active_ingredient] if req.active_ingredient else [canonical_name])
+            brand_list = list({req.product_name.strip(), canonical_name})
+            conn.execute(
+                """
+                INSERT INTO products
+                (id, product_name, brand_names_json, formulation, active_ingredients_json, concentration,
+                 manufacturer, registration_information, calibrated_cap_ml, source_id, verified_at,
+                 record_status, is_demo, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'VERIFIED', 0, ?, ?)
+                """,
+                (
+                    product_id,
+                    canonical_name,
+                    json.dumps(brand_list),
+                    req.formulation,
+                    json.dumps(actives),
+                    req.concentration or req.formulation,
+                    "Official Web Reference",
+                    "Web-Grounded Agricultural Reference",
+                    None,
+                    source_id,
+                    today_iso,
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            band = parsed.get("toxicity_band") or "Unknown"
+            if band not in {"Red", "Yellow", "Blue", "Green", "Unknown"}:
+                band = "Unknown"
+            ppe_list = parsed.get("ppe") or []
+            prec_list = parsed.get("precautions") or []
+            fa_list = parsed.get("first_aid") or []
+            conn.execute(
+                """
+                INSERT INTO safety_information
+                (id, product_id, toxicity_band, label_warnings_json, label_warnings_kn_json,
+                 ppe_json, ppe_kn_json, precautions_json, precautions_kn_json,
+                 first_aid_json, first_aid_kn_json, source_id, verified_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    f"safe-{uuid.uuid4().hex[:8]}",
+                    product_id,
+                    band,
+                    json.dumps([f"Verified from web source ({top_src.get('title', 'Official Reference')})."]),
+                    json.dumps(["ಅಧಿಕೃತ ವೆಬ್ ದಾಖಲೆಯಿಂದ ಪಡೆದ ಮಾಹಿತಿ."], ensure_ascii=False),
+                    json.dumps(ppe_list),
+                    json.dumps(ppe_list, ensure_ascii=False),
+                    json.dumps(prec_list),
+                    json.dumps(prec_list, ensure_ascii=False),
+                    json.dumps(fa_list),
+                    json.dumps(fa_list, ensure_ascii=False),
+                    source_id,
+                    today_iso,
+                ),
+            )
+        else:
+            # Ensure matched product freshness & status stay current if reusing
+            conn.execute("UPDATE products SET verified_at = ? WHERE id = ?", (today_iso, product_id))
+
+        is_prohib = 1 if parsed.get("status") == "PROHIBITED" else 0
+        use_id = f"use-web-{uuid.uuid4().hex[:8]}"
+        conn.execute(
+            """
+            INSERT INTO approved_uses
+            (id, product_id, crop, crop_kn, pest, pest_kn, dosage_value, dosage_unit,
+             water_volume_l_per_ha, treated_area_required, application_conditions,
+             application_conditions_kn, phi_days, is_prohibited, prohibition_reason,
+             prohibition_reason_kn, source_id, verification_status, verified_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'VERIFIED', ?)
+            """,
+            (
+                use_id,
+                product_id,
+                req.crop.strip(),
+                req.crop.strip(),
+                req.pest.strip(),
+                req.pest.strip(),
+                None if is_prohib else parsed.get("dosage_value"),
+                None if is_prohib else parsed.get("dosage_unit"),
+                500.0,
+                1 if (parsed.get("dosage_unit") or "").endswith("/ha") else 0,
+                parsed.get("application_conditions_en") or "Follow official label and safety precautions.",
+                parsed.get("application_conditions_kn") or "ಅಧಿಕೃತ ಬಾಟಲಿ ಲೇಬಲ್ ಸೂಚನೆಗಳನ್ನು ಪಾಲಿಸಿ.",
+                None if is_prohib else parsed.get("phi_days"),
+                is_prohib,
+                parsed.get("prohibition_reason_en") if is_prohib else None,
+                parsed.get("prohibition_reason_kn") if is_prohib else None,
+                source_id,
+                today_iso,
+            ),
+        )
+
+        final_req = req.model_copy(update={"product_id": product_id})
+        final_ver = verify_pesticide_use(conn, final_req)
+
+    return {
+        "verification": final_ver.model_dump(),
+        "web_evidence": {
+            "summary_en": evidence.get("summary_en"),
+            "sources": evidence.get("sources", []),
+            "status": evidence.get("status"),
+        },
+        "auto_saved": True,
+        "resolved_product_id": product_id,
+    }
+
+
 @app.post("/api/staging-queue", status_code=status.HTTP_201_CREATED, tags=["Library"])
 def submit_to_staging_queue(req: StagingQueueCreateRequest):
     """Queue an unknown/web-researched pesticide for authorised Admin verification."""
@@ -1037,3 +1230,96 @@ def admin_ingest_commit(req: AdminIngestCommitRequest):
 def admin_backup():
     path = backup_database()
     return {"status": "backup_created", "backup_file": path.name}
+
+
+# ---------------- KRISHIKAVACH 2.0: LEAF CHECK, TRACEABILITY & R&D ----------------
+
+@app.post("/api/crop-diagnose", tags=["Crop Assist"])
+async def crop_diagnose(
+    request: Request,
+    image: Optional[UploadFile] = File(default=None),
+    sample_key: Optional[str] = Form(default=None),
+    crop_hint: Optional[str] = Form(default=None),
+    symptom_notes: Optional[str] = Form(default=None),
+):
+    """Assistive leaf/fruit problem check (Chilli & Tomato focus). Never auto-approves pesticides."""
+    check_rate_limit(request)
+    filename = None
+    raw_bytes = None
+    content_type = None
+
+    if image is not None:
+        filename = image.filename
+        content_type = image.content_type
+        raw_bytes = await image.read()
+        ok, err_msg = validate_uploaded_image(raw_bytes, content_type)
+        if not ok:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=err_msg)
+
+    return await analyze_crop_problem(
+        sample_key=sample_key,
+        filename=filename,
+        image_bytes=raw_bytes,
+        content_type=content_type,
+        crop_hint=crop_hint,
+        symptom_notes=symptom_notes,
+    )
+
+
+@app.post("/api/crop-compatibility-check", tags=["Crop Assist"])
+def crop_compatibility_check(req: TargetCompatibilityCheckRequest):
+    """Flag chemical-class mismatches between an identified leaf target category and a scanned pesticide."""
+    mismatch = evaluate_target_class_mismatch(
+        target_category=req.target_category,
+        active_ingredients=req.active_ingredients,
+        product_name=req.product_name,
+    )
+    return {"has_mismatch": mismatch is not None, "alert": mismatch}
+
+
+@app.post("/api/traceability/check", tags=["Traceability"])
+def traceability_check(req: TraceabilityCheckRequest):
+    """Run honest 3-layer QR, GS1 & participating [DEMO] manufacturer batch check."""
+    return verify_bottle_traceability(
+        product_name=req.product_name,
+        manufacturer=req.manufacturer,
+        registration_information=req.registration_information,
+        batch_number=req.batch_number,
+        manufacturing_date=req.manufacturing_date,
+        expiry_date=req.expiry_date,
+        qr_payload=req.qr_payload,
+    )
+
+
+@app.get("/api/rd-validation-info", tags=["System"])
+def rd_validation_info():
+    """Return KrishiKavach 2.0 datasets, field validation roadmap (Mysuru KVKs), and scorecard targets."""
+    return {
+        "disease_benchmarks": BENCHMARK_METADATA,
+        "traceability_context": REGULATORY_CONTEXT,
+        "field_validation_partners": [
+            {
+                "name": "ICAR JSS Krishi Vigyan Kendra (KVK), Suttur, Mysuru",
+                "role": "Primary target for plant-protection specialist feedback, field-photo labelling (100-200 images), and chilli/tomato crop validation.",
+                "url": "https://icarjsskvk.org/",
+            },
+            {
+                "name": "JSS Agri Clinic, APMC Yard, Bandipalya, Mysuru",
+                "role": "Real farmer problem descriptions, confusion points on bottle labels, and retail spray-advice study.",
+                "url": "https://icarjsskvk.org/ag.html",
+            },
+            {
+                "name": "Krishi Vigyan Kendra (KVK), V.C. Farm, Mandya",
+                "role": "Additional SAU extension verification and regional Kannada terminology review.",
+                "url": "",
+            },
+        ],
+        "scorecard_targets": [
+            {"metric": "False GREEN pesticide approvals", "target": "0 in defined verification test set"},
+            {"metric": "Dosage calculation arithmetic", "target": "100% unit-tested correctness"},
+            {"metric": "Product identity confirmation", "target": "100% farmer tap-confirmation before approval"},
+            {"metric": "Uncertain or missing records", "target": "Always returned as YELLOW (never silent GREEN)"},
+            {"metric": "Kannada intent recognition", "target": ">= 90% target on held-out farmer queries"},
+            {"metric": "Crop disease field proof", "target": "Per-class precision/recall on expert-labelled KVK farm photos"},
+        ],
+    }

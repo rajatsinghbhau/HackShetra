@@ -49,6 +49,7 @@ class LabelExtractionSchema(BaseModel):
     ppe_instructions: list[str] = Field(default_factory=list)
     first_aid_instructions: list[str] = Field(default_factory=list)
     pre_harvest_interval: Optional[int] = None
+    qr_code_payload: Optional[str] = None
     extraction_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
 
 
@@ -218,6 +219,23 @@ class VoiceUnderstandRequest(BaseModel):
     transcript: str = Field(..., min_length=1, max_length=500)
     language: Literal["kn", "en"] = "kn"
     confirmed_selection: bool = False
+    context: Optional[dict] = None
+
+
+class TraceabilityCheckRequest(BaseModel):
+    product_name: Optional[str] = None
+    manufacturer: Optional[str] = None
+    registration_information: Optional[str] = None
+    batch_number: Optional[str] = None
+    manufacturing_date: Optional[str] = None
+    expiry_date: Optional[str] = None
+    qr_payload: Optional[str] = None
+
+
+class TargetCompatibilityCheckRequest(BaseModel):
+    target_category: Optional[str] = None
+    active_ingredients: list[str] = Field(default_factory=list)
+    product_name: str = ""
 
 
 class VoiceTTSRequest(BaseModel):

@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { CheckCircle2, Code2, FileCheck2, FlaskConical, Play, RotateCcw, ShieldCheck } from "lucide-react";
+import { BookOpenCheck, CheckCircle2, Code2, FileCheck2, FlaskConical, Leaf, Play, RotateCcw, ShieldCheck } from "lucide-react";
 import { useApp } from "@/context/AppContext";
 
 export function JudgePresentationPanel() {
@@ -132,10 +132,17 @@ export function JudgePresentationPanel() {
 
       <div className="flex flex-wrap gap-1.5 pt-1 text-[11px]">
         <button
+          onClick={() => setScreen("crop-check")}
+          className="px-2.5 py-1.5 rounded-lg bg-emerald-100 hover:bg-emerald-200 font-semibold text-[#174D35] inline-flex items-center gap-1"
+        >
+          <Leaf className="w-3.5 h-3.5" />
+          2.0 Leaf Check
+        </button>
+        <button
           onClick={() => setScreen("library")}
           className="px-2.5 py-1.5 rounded-lg bg-stone-100 hover:bg-stone-200 font-semibold text-stone-800"
         >
-          Verified Library & Admin
+          Verified Product Library
         </button>
         <button
           onClick={() => setScreen("passport")}
@@ -145,6 +152,20 @@ export function JudgePresentationPanel() {
           Spray Passport
         </button>
       </div>
+
+      {/* KrishiKavach 2.0 R&D Scope & Field Validation */}
+      <details className="rounded-2xl border border-stone-200 bg-[#F7F8F3] p-3 text-[11px] text-stone-700">
+        <summary className="cursor-pointer font-bold text-[#174D35] flex items-center gap-1.5">
+          <BookOpenCheck className="w-4 h-4 text-[#2E9B62]" />
+          KrishiKavach 2.0 R&amp;D Scope &amp; Mysuru KVK Plan
+        </summary>
+        <ul className="mt-2 space-y-1.5 list-disc pl-4">
+          <li><strong>Datasets:</strong> PlantVillage (~54k lab), PlantDoc (~2.6k field), Karnataka Chilli Leaf Dataset (Bellary/Raichur, Feb 2026). Candidate edge models: MobileNetV3 / EfficientNet-B0.</li>
+          <li><strong>Honesty Gap:</strong> Lab 99.35% vs unconstrained field ~31% — never assumes field accuracy without expert validation.</li>
+          <li><strong>Traceability:</strong> Lok Sabha Feb 2025 (2.75% spurious) + MoA&amp;FW June 2025 GS1 QR rule. 3-layer prototype returns MATCH / MISMATCH / UNVERIFIED.</li>
+          <li><strong>Mysuru Validation Targets:</strong> ICAR JSS KVK Suttur, JSS Agri Clinic Bandipalya, KVK V.C. Farm Mandya.</li>
+        </ul>
+      </details>
     </aside>
   );
 }

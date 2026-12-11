@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api";
 import {
   clearPendingSprayRecords,
@@ -12,15 +12,21 @@ import {
   saveOfflineBundle,
 } from "@/lib/offline";
 import {
+  CropDiagnosisResult,
   DosageResult,
   HarvestReminder,
   LabelExtraction,
   Language,
+  LipSyncMode,
   OfflineBundle,
   ScanResponse,
   ScreenId,
+  SpeechTelemetry,
   SprayRecord,
+  TraceabilityResult,
   VerificationResult,
+  VisemeCode,
+  WordTiming,
 } from "@/types/krishi";
 
 interface ConfirmedProductState {
@@ -65,6 +71,10 @@ interface AppContextValue {
   setVerificationResult: (v: VerificationResult | null) => void;
   dosageResult: DosageResult | null;
   setDosageResult: (d: DosageResult | null) => void;
+  cropDiagnosis: CropDiagnosisResult | null;
+  setCropDiagnosis: (c: CropDiagnosisResult | null) => void;
+  traceabilityResult: TraceabilityResult | null;
+  setTraceabilityResult: (t: TraceabilityResult | null) => void;
   selectedPassportId: string | null;
   setSelectedPassportId: (id: string | null) => void;
 
@@ -78,6 +88,8 @@ interface AppContextValue {
   voiceOpen: boolean;
   setVoiceOpen: (open: boolean) => void;
   speakText: (text: string, langOverride?: Language) => void;
+  stopSpeaking: () => void;
+  speechTelemetry: SpeechTelemetry;
 
   // Demo Scenario Quick Launcher
   runDemoScenario: (scenario: "A" | "B" | "C" | "D" | "E") => Promise<void>;
@@ -105,14 +117,58 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [selectedPest, setSelectedPest] = useState<string>("");
   const [verificationResult, setVerificationResult] = useState<VerificationResult | null>(null);
   const [dosageResult, setDosageResult] = useState<DosageResult | null>(null);
+  const [cropDiagnosis, setCropDiagnosis] = useState<CropDiagnosisResult | null>(null);
+  const [traceabilityResult, setTraceabilityResult] = useState<TraceabilityResult | null>(null);
   const [selectedPassportId, setSelectedPassportId] = useState<string | null>(null);
 
   const [sprayRecords, setSprayRecords] = useState<SprayRecord[]>([]);
   const [harvestReminders, setHarvestReminders] = useState<HarvestReminder[]>([]);
   const [voiceOpen, setVoiceOpen] = useState<boolean>(false);
   const [statusToast, setStatusToast] = useState<string | null>(null);
+  const [speechTelemetry, setSpeechTelemetry] = useState<SpeechTelemetry>({
+    isSpeaking: false,
+    viseme: "REST",
+    jawOpen: 0,
+    lipSyncMode: "none",
+    activeWord: null,
+  });
+
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const fallbackTimerRef = useRef<number | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
 
   const isOffline = !browserOnline || simulateOffline;
+
+  const stopSpeaking = useCallback(() => {
+    if (rafRef.current !== null && typeof window !== "undefined") {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (fallbackTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearInterval(fallbackTimerRef.current);
+      fallbackTimerRef.current = null;
+    }
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.src = "";
+      audioRef.current = null;
+    }
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore
+      }
+    }
+    setSpeechTelemetry({
+      isSpeaking: false,
+      viseme: "REST",
+      jawOpen: 0,
+      lipSyncMode: "none",
+      activeWord: null,
+    });
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setStatusToast(msg);
@@ -125,13 +181,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const speakText = useCallback(
     async (text: string, langOverride?: Language) => {
-      if (typeof window === "undefined") return;
+      if (typeof window === "undefined" || !text.trim()) return;
       const activeLang = langOverride || lang;
+      stopSpeaking();
 
       if (!isOffline) {
         try {
           const ttsRes = await apiFetch<{
             mode: string;
+            lip_sync_mode?: LipSyncMode;
+            word_timings?: WordTiming[];
             audio_base64: string | null;
             mime_type?: string | null;
           }>("/api/voice/tts", {
@@ -140,6 +199,98 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           });
           if (ttsRes.audio_base64 && ttsRes.mode === "edge_tts_mp3") {
             const audio = new Audio(`data:${ttsRes.mime_type || "audio/mpeg"};base64,${ttsRes.audio_base64}`);
+            audioRef.current = audio;
+            const timings = ttsRes.word_timings || [];
+            const syncMode: LipSyncMode =
+              timings.length > 0 ? "word_timestamp_viseme" : "audio_amplitude_fallback";
+
+            let analyser: AnalyserNode | null = null;
+            let freqData: Uint8Array | null = null;
+            try {
+              const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+              if (Ctx) {
+                if (!audioCtxRef.current || audioCtxRef.current.state === "closed") {
+                  audioCtxRef.current = new Ctx();
+                }
+                if (audioCtxRef.current.state === "suspended") {
+                  await audioCtxRef.current.resume();
+                }
+                const src = audioCtxRef.current.createMediaElementSource(audio);
+                analyser = audioCtxRef.current.createAnalyser();
+                analyser.fftSize = 128;
+                src.connect(analyser);
+                analyser.connect(audioCtxRef.current.destination);
+                freqData = new Uint8Array(analyser.frequencyBinCount);
+              }
+            } catch {
+              analyser = null;
+            }
+
+            const tick = () => {
+              if (!audioRef.current || audioRef.current.paused || audioRef.current.ended) return;
+              const tMs = audioRef.current.currentTime * 1000;
+              let rms = 0;
+              if (analyser && freqData) {
+                analyser.getByteTimeDomainData(freqData as Uint8Array<ArrayBuffer>);
+                let sum = 0;
+                for (let i = 0; i < freqData.length; i++) {
+                  const v = (freqData[i] - 128) / 128;
+                  sum += v * v;
+                }
+                rms = Math.min(1, Math.sqrt(sum / freqData.length) * 3.4);
+              }
+
+              let viseme: VisemeCode = "REST";
+              let jawOpen = 0;
+              let activeWord: string | null = null;
+
+              if (timings.length > 0) {
+                const hit = timings.find(
+                  (w) => tMs >= w.offset_ms && tMs <= w.offset_ms + Math.max(w.duration_ms, 80)
+                );
+                if (hit) {
+                  activeWord = hit.text;
+                  const elapsed = Math.max(0, tMs - hit.offset_ms);
+                  const dur = Math.max(hit.duration_ms, 80);
+                  const idx = Math.min(
+                    hit.visemes.length - 1,
+                    Math.floor((elapsed / dur) * hit.visemes.length)
+                  );
+                  viseme = hit.visemes[idx] || "CON";
+                  const baseOpen =
+                    viseme === "AA" ? 0.85 : viseme === "OO" ? 0.62 : viseme === "EE" ? 0.52 : viseme === "MBP" ? 0.08 : 0.42;
+                  jawOpen = analyser ? Math.min(1, baseOpen * 0.65 + rms * 0.45) : baseOpen;
+                } else {
+                  viseme = "REST";
+                  jawOpen = 0;
+                }
+              } else {
+                jawOpen = rms;
+                viseme = rms > 0.55 ? "AA" : rms > 0.25 ? "CON" : rms > 0.1 ? "EE" : "REST";
+              }
+
+              setSpeechTelemetry({
+                isSpeaking: true,
+                viseme,
+                jawOpen,
+                lipSyncMode: syncMode,
+                activeWord,
+              });
+              rafRef.current = window.requestAnimationFrame(tick);
+            };
+
+            audio.onplay = () => {
+              setSpeechTelemetry({
+                isSpeaking: true,
+                viseme: "REST",
+                jawOpen: 0,
+                lipSyncMode: syncMode,
+                activeWord: null,
+              });
+              rafRef.current = window.requestAnimationFrame(tick);
+            };
+            audio.onended = () => stopSpeaking();
+            audio.onerror = () => stopSpeaking();
             await audio.play();
             return;
           }
@@ -154,12 +305,36 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const utter = new SpeechSynthesisUtterance(text);
         utter.lang = activeLang === "kn" ? "kn-IN" : "en-IN";
         utter.rate = 0.92;
+        const cycle: VisemeCode[] = ["CON", "AA", "EE", "MBP", "OO"];
+        let step = 0;
+        utter.onstart = () => {
+          setSpeechTelemetry({
+            isSpeaking: true,
+            viseme: "CON",
+            jawOpen: 0.45,
+            lipSyncMode: "estimated_speech_fallback",
+            activeWord: null,
+          });
+          fallbackTimerRef.current = window.setInterval(() => {
+            step = (step + 1) % cycle.length;
+            const v = cycle[step];
+            setSpeechTelemetry({
+              isSpeaking: true,
+              viseme: v,
+              jawOpen: v === "MBP" ? 0.1 : v === "AA" ? 0.72 : 0.45,
+              lipSyncMode: "estimated_speech_fallback",
+              activeWord: null,
+            });
+          }, 140);
+        };
+        utter.onend = () => stopSpeaking();
+        utter.onerror = () => stopSpeaking();
         window.speechSynthesis.speak(utter);
       } catch {
-        // Ignore browser TTS unavailability gracefully
+        stopSpeaking();
       }
     },
-    [isOffline, lang]
+    [isOffline, lang, stopSpeaking]
   );
 
   const refreshRecords = useCallback(async () => {
@@ -472,6 +647,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setVerificationResult,
         dosageResult,
         setDosageResult,
+        cropDiagnosis,
+        setCropDiagnosis,
+        traceabilityResult,
+        setTraceabilityResult,
         selectedPassportId,
         setSelectedPassportId,
         sprayRecords,
@@ -481,6 +660,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         voiceOpen,
         setVoiceOpen,
         speakText,
+        stopSpeaking,
+        speechTelemetry,
         runDemoScenario,
         resetDemoData,
         statusToast,

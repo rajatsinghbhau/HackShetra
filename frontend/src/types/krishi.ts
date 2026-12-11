@@ -2,6 +2,7 @@ export type Language = "kn" | "en";
 
 export type ScreenId =
   | "home"
+  | "crop-check"
   | "scan"
   | "confirm"
   | "verify"
@@ -31,6 +32,7 @@ export interface LabelExtraction {
   ppe_instructions: string[];
   first_aid_instructions: string[];
   pre_harvest_interval: number | null;
+  qr_code_payload?: string | null;
   extraction_confidence: number;
 }
 
@@ -307,4 +309,94 @@ export interface OfflineBundle {
     first_aid_kn: string[];
     verified_at: string;
   }>;
+}
+
+export interface CropCandidate {
+  disease_name: string;
+  disease_name_kn: string;
+  canonical_pest_match: string;
+  target_category: string;
+  likelihood_label: string;
+  visual_cues_en: string;
+  visual_cues_kn: string;
+}
+
+export interface CropDiagnosisResult {
+  status: "CANDIDATES_FOUND" | "UNABLE_TO_IDENTIFY";
+  provider: string;
+  is_demo_sample: boolean;
+  is_assistive_only: boolean;
+  crop_guess: string | null;
+  crop_guess_kn: string | null;
+  affected_part_observed: string;
+  candidates: CropCandidate[];
+  confirmation_questions: Array<{
+    id: string;
+    question_en: string;
+    question_kn: string;
+  }>;
+  uncertainty_reason_en: string | null;
+  uncertainty_reason_kn: string | null;
+  disclaimer_en: string;
+  disclaimer_kn: string;
+  selected_candidate_index?: number;
+  farmer_confirmed_symptoms?: boolean;
+}
+
+export interface TraceabilityResult {
+  overall_status: "MATCH" | "MISMATCH" | "UNVERIFIED";
+  headline_en: string;
+  headline_kn: string;
+  summary_en: string;
+  summary_kn: string;
+  is_expired: boolean;
+  claims_genuine_liquid: boolean;
+  layers: Array<{
+    name: string;
+    status: string;
+    details_en?: string;
+    details_kn?: string;
+    qr_detected?: boolean;
+    parsed_qr?: {
+      present: boolean;
+      format: string | null;
+      uid: string | null;
+      gtin: string | null;
+      batch: string | null;
+      expiry: string | null;
+      url: string | null;
+    };
+    is_demo_registry?: boolean;
+  }>;
+}
+
+export type VisemeCode = "REST" | "MBP" | "AA" | "EE" | "OO" | "CON";
+
+export type AvatarState =
+  | "idle"
+  | "listening"
+  | "thinking"
+  | "speaking"
+  | "uncertain"
+  | "error";
+
+export type LipSyncMode =
+  | "word_timestamp_viseme"
+  | "audio_amplitude_fallback"
+  | "estimated_speech_fallback"
+  | "none";
+
+export interface WordTiming {
+  text: string;
+  offset_ms: number;
+  duration_ms: number;
+  visemes: VisemeCode[];
+}
+
+export interface SpeechTelemetry {
+  isSpeaking: boolean;
+  viseme: VisemeCode;
+  jawOpen: number;
+  lipSyncMode: LipSyncMode;
+  activeWord: string | null;
 }

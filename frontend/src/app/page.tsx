@@ -5,6 +5,7 @@ import { AppProvider, useApp } from "@/context/AppContext";
 import { ShellLayout } from "@/components/ShellLayout";
 import { VoiceDrawer } from "@/components/VoiceDrawer";
 import { HomeScreen } from "@/components/screens/HomeScreen";
+import { CropCheckScreen } from "@/components/screens/CropCheckScreen";
 import { ScanScreen } from "@/components/screens/ScanScreen";
 import { ConfirmProductScreen } from "@/components/screens/ConfirmProductScreen";
 import { VerifyUseScreen } from "@/components/screens/VerifyUseScreen";
@@ -21,6 +22,8 @@ function ScreenRouter() {
   switch (screen) {
     case "home":
       return <HomeScreen />;
+    case "crop-check":
+      return <CropCheckScreen />;
     case "scan":
       return <ScanScreen />;
     case "confirm":
